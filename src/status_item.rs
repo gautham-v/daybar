@@ -111,7 +111,7 @@ impl StatusItem {
             }
         }
 
-        let outside_monitor = install_outside_click_monitor(tx_outside);
+        let outside_monitor = install_outside_click_monitor(mtm, item.clone(), tx_outside);
 
         (
             Self {
@@ -186,11 +186,16 @@ impl Drop for StatusItem {
 
 /// Watch for mouse-downs in other applications so the popover can dismiss.
 fn install_outside_click_monitor(
+    mtm: MainThreadMarker,
+    item: Retained<NSStatusItem>,
     tx: UnboundedSender<StatusItemEvent>,
 ) -> Option<Retained<objc2::runtime::AnyObject>> {
     let mask =
         NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
     let handler = RcBlock::new(move |_event: core::ptr::NonNull<NSEvent>| {
+        if pointer_over_item(mtm, &item) {
+            return;
+        }
         let _ = tx.unbounded_send(StatusItemEvent::ClickedOutside);
     });
     let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &handler);
@@ -198,4 +203,20 @@ fn install_outside_click_monitor(
         eprintln!("daybar: global mouse monitor unavailable; outside clicks will not dismiss");
     }
     monitor
+}
+
+/// Whether the pointer is over the status item. The menu bar on macOS 27
+/// draws status items in another process (MenuBarAgent), so a click on our
+/// own item reaches the global monitor as a click in another app; left in,
+/// it closes the popover on mouse-down and the item's action reopens it on
+/// mouse-up.
+fn pointer_over_item(mtm: MainThreadMarker, item: &NSStatusItem) -> bool {
+    let Some(frame) = item.button(mtm).and_then(|b| b.window()).map(|w| w.frame()) else {
+        return false;
+    };
+    let p = NSEvent::mouseLocation();
+    p.x >= frame.origin.x
+        && p.x <= frame.origin.x + frame.size.width
+        && p.y >= frame.origin.y
+        && p.y <= frame.origin.y + frame.size.height
 }
