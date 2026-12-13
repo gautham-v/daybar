@@ -16,7 +16,7 @@ env:
 jobs:
   app:
     name: Universal Daybar.app
-    runs-on: macos-14
+    runs-on: macos-15
     outputs:
       version: ${{ steps.package.outputs.version }}
     permissions:
