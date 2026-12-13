@@ -1,6 +1,7 @@
 //! Dev preview: renders the popover in a normal window against `StubSource`.
 //!
-//! `cargo run --example popover_preview`
+//! `cargo run --example popover_preview`, or with `DAYBAR_PREVIEW_MENU=1` to
+//! start with the "···" menu open.
 
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use daybar::calendar::{stub::StubSource, CalendarSource};
@@ -59,12 +60,18 @@ fn main() {
                             .and_hms_opt(12, 40, 0)
                             .expect("valid time")
                     });
-                    Popover::new(provider, now, cx)
+                    let mut popover = Popover::new(provider, now, cx);
+                    // DAYBAR_PREVIEW_MENU=1 opens with the "···" menu showing.
+                    if std::env::var_os("DAYBAR_PREVIEW_MENU").is_some() {
+                        popover.show_menu(cx);
+                    }
+                    popover
                 });
 
                 cx.subscribe(&popover, |_, event, _| match event {
                     PopoverEvent::Close => println!("preview: popover asked to close"),
                     PopoverEvent::Refresh => println!("preview: refresh requested"),
+                    PopoverEvent::ItemsChanged => println!("preview: menu bar items switched"),
                 })
                 .detach();
 

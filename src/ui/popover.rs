@@ -16,6 +16,7 @@ use gpui::{
 use crate::calendar::AccessState;
 use crate::launch_at_login;
 use crate::model::{self, Event};
+use crate::prefs;
 use crate::ui::icons;
 use crate::ui::theme::Theme;
 use crate::ui::{day_list, month_grid, theme, week_list};
@@ -26,6 +27,9 @@ pub enum PopoverEvent {
     Close,
     /// The "···" menu's Refresh item — refetch the calendar now.
     Refresh,
+    /// One of the "···" menu's switches for the other menu bar items was
+    /// flipped; `prefs` already holds the new value.
+    ItemsChanged,
 }
 
 /// Which list is shown under the grid.
@@ -358,6 +362,12 @@ impl Popover {
         cx.notify();
     }
 
+    /// Open the "···" menu, as a click on its button would. For previews.
+    pub fn show_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_open = true;
+        cx.notify();
+    }
+
     /// Back to today in Day mode — what a fresh popover open should show.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.focused_row = None;
@@ -502,6 +512,40 @@ impl Popover {
             })
     }
 
+    /// A menu row that switches one of the other menu bar items on or off,
+    /// with a checkmark while it is on.
+    fn switch_item(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        checked: bool,
+        cx: &mut Context<Self>,
+        set: fn(bool),
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .id(id)
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(5.))
+            .text_size(theme::TEXT_SMALL)
+            .line_height(px(17.))
+            .text_color(theme.text)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.hover))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                set(!checked);
+                cx.emit(PopoverEvent::ItemsChanged);
+                cx.notify();
+            }))
+            .child(label)
+            .child(if checked { "\u{2713}" } else { "" })
+    }
+
     /// Flip the login item, keeping whatever `SMAppService` complained about so
     /// the menu can show it rather than failing silently.
     fn toggle_launch_at_login(&mut self, cx: &mut Context<Self>) {
@@ -558,6 +602,21 @@ impl Popover {
                 cx.notify();
             }))
             .child(self.launch_at_login_item(cx))
+            .child(div().h(px(1.)).my(px(4.)).bg(theme.separator))
+            .child(self.switch_item(
+                "menu-clocks",
+                "World clocks",
+                prefs::show_clocks(),
+                cx,
+                prefs::set_show_clocks,
+            ))
+            .child(self.switch_item(
+                "menu-battery",
+                "Low battery warning",
+                prefs::show_low_battery(),
+                cx,
+                prefs::set_show_low_battery,
+            ))
             .child(div().h(px(1.)).my(px(4.)).bg(theme.separator))
             .child(item("menu-quit", "Quit Daybar", true, cx, |this, cx| {
                 this.menu_open = false;
@@ -708,6 +767,12 @@ fn grid_height() -> f32 {
 }
 
 impl EventEmitter<PopoverEvent> for Popover {}
+
+impl crate::ui::PopoverView for Popover {
+    fn panel_size(&self) -> gpui::Size<Pixels> {
+        gpui::size(theme::POPOVER_WIDTH, self.preferred_height())
+    }
+}
 
 impl Focusable for Popover {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

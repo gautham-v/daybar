@@ -16,12 +16,16 @@ install: bundle
 	cp -R "$(TARGET_DIR)/Daybar.app" "/Applications/Daybar.app"
 	open "/Applications/Daybar.app"
 
+# gpui compiles its Metal shaders with Xcode's `metal` tool. Without Xcode
+# (Command Line Tools only), compile them at launch instead.
+FEATURES := $(shell xcrun -f metal >/dev/null 2>&1 || echo --features runtime_shaders)
+
 test:
-	cargo test
+	cargo test $(FEATURES)
 
 check:
 	cargo fmt --check
-	cargo clippy --all-targets -- -D warnings
+	cargo clippy $(FEATURES) --all-targets -- -D warnings
 
 bundle:
 	./scripts/bundle.sh

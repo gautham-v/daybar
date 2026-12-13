@@ -12,6 +12,8 @@ anyhow = "1"
 
 objc2 = "0.6"
 objc2-service-management = { version = "0.3.2", default-features = false, features = ["SMAppService", "std", "objc2", "objc2-foundation"] }
+chrono-tz = "0.10.4"
+iana-time-zone = "0.1.65"
 
 [dependencies.objc2-core-graphics]
 version = "0.3"
@@ -35,6 +37,7 @@ features = [
     "NSBundle",
     "NSAttributedString",
     "NSDictionary",
+    "NSUserDefaults",
 ]
 
 [dependencies.objc2-app-kit]
@@ -60,6 +63,8 @@ features = [
     "NSColor",
     "NSCell",
     "NSFont", "NSFontDescriptor",
+    "NSMenu",
+    "NSMenuItem",
     "block2",
     "objc2-core-foundation",
     "objc2-core-graphics",
@@ -78,6 +83,18 @@ features = [
     "objc2-core-graphics",
     "block2",
 ]
+
+[dev-dependencies]
+# The headless test platform, for driving the views with real key and mouse
+# events in `cargo test`.
+gpui = { version = "0.2.2", features = ["test-support"] }
+
+[features]
+# Compile gpui's Metal shaders when the app starts instead of at build time.
+# Build-time compilation needs the `metal` tool, which ships with Xcode but
+# not with the Command Line Tools; `scripts/bundle.sh` turns this on by itself
+# when that tool is missing.
+runtime_shaders = ["gpui/runtime_shaders"]
 
 [profile.release]
 opt-level = 2

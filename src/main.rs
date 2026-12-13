@@ -1,42 +1,53 @@
-//! daybar — a macOS menu bar calendar.
+//! daybar — a macOS menu bar calendar, with world clocks and a low-battery
+//! warning beside it.
 //!
-//! This file owns the plumbing only: the activation policy, the status item,
-//! the popover window, and the refresh schedule. The views live in
-//! `daybar::ui`, the data in `daybar::calendar`.
+//! This file owns the plumbing only: the activation policy, the status items,
+//! the popover windows, and the refresh schedule. The views live in
+//! `daybar::ui`, the data in `daybar::calendar`, `daybar::clocks` and
+//! `daybar::battery`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration as StdDuration;
 
 use chrono::{Datelike, Local};
+use futures::channel::mpsc::UnboundedReceiver;
 use futures::StreamExt;
 use gpui::{
-    point, px, size, App, AppContext, Application, Bounds, Entity, Focusable, Pixels, Size,
-    Subscription, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions,
+    point, px, App, AppContext, Application, Bounds, Entity, Focusable, Pixels, Size, Subscription,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use objc2::MainThreadMarker;
 
+use daybar::battery::{self, Device};
 use daybar::calendar::{eventkit::EventKitSource, stub::StubSource, CalendarSource, CalendarStore};
-use daybar::status_item::{ScreenRect, StatusItem, StatusItemEvent};
+use daybar::clocks::Cities;
+use daybar::menu_bar_icon;
+use daybar::prefs;
+use daybar::status_item::{InfoItem, ScreenRect, StatusItem, StatusItemEvent};
+use daybar::ui::clocks_popover::{ClocksEvent, ClocksPopover};
 use daybar::ui::icons::Assets;
 use daybar::ui::popover::{self, Popover, PopoverEvent};
 use daybar::ui::theme;
+use daybar::ui::PopoverView;
 
 /// How often the calendar is refetched while the app runs.
 const REFRESH_EVERY: StdDuration = StdDuration::from_secs(5 * 60);
 /// How often we check whether the date rolled over (so the menu bar number and
-/// "today" stay right without waiting for the 5-minute refresh).
+/// "today" stay right without waiting for the 5-minute refresh). An open
+/// clocks panel is redrawn on the same tick, which keeps its minutes current.
 const DATE_TICK: StdDuration = StdDuration::from_secs(30);
+/// How often battery levels are read. They move slowly; a minute is plenty.
+const BATTERY_EVERY: StdDuration = StdDuration::from_secs(60);
 /// Keep the popover this far from the screen edges.
 const SCREEN_MARGIN: f32 = 8.0;
 /// A status-item click that lands this soon after the popover closed itself is
 /// the click that closed it; swallow it rather than reopening.
 const TOGGLE_GRACE: StdDuration = StdDuration::from_millis(250);
 
-/// The popover window, when one is open. Shared by the click loop, the
+/// A popover's window, when one is open. Shared by the click loop, the
 /// dismissal subscriptions and the resize observer.
-type WindowSlot = Rc<RefCell<Option<WindowHandle<Popover>>>>;
+type WindowSlot<V> = Rc<RefCell<Option<WindowHandle<V>>>>;
 
 fn main() {
     Application::new().with_assets(Assets).run(|cx: &mut App| {
@@ -44,10 +55,11 @@ fn main() {
         daybar::status_item::set_accessory_activation_policy(mtm);
         popover::bind_keys(cx);
 
-        // DAYBAR_STUB=1 runs the real bundle over the deterministic stub
-        // calendar: for screenshots and for poking at the UI without touching
-        // Calendar.app.
-        let source: Box<dyn CalendarSource + Send> = if std::env::var_os("DAYBAR_STUB").is_some() {
+        // DAYBAR_STUB=1 runs the real bundle over deterministic stub data: for
+        // screenshots and for poking at the UI without touching Calendar.app,
+        // the saved cities or the real battery levels.
+        let stub = std::env::var_os("DAYBAR_STUB").is_some();
+        let source: Box<dyn CalendarSource + Send> = if stub {
             Box::new(StubSource::new())
         } else {
             Box::new(EventKitSource::new())
@@ -55,7 +67,7 @@ fn main() {
         let store = CalendarStore::new(source);
 
         let today = Local::now().date_naive();
-        let (item, mut clicks) = StatusItem::new(mtm, today.day());
+        let (item, clicks) = StatusItem::new(mtm, today.day());
         // Held for the life of the process; dropping it removes the menu bar item.
         let item = Rc::new(item);
 
@@ -71,19 +83,40 @@ fn main() {
                     .with_bounds(Box::new(move || bounds.window()))
             })
         };
+        let window: WindowSlot<Popover> = Rc::new(RefCell::new(None));
 
-        let window: WindowSlot = Rc::new(RefCell::new(None));
-        // When the popover closed itself (focus loss). A click on the status
-        // item takes focus away first, so without this the close-then-click
-        // ordering would read as "nothing was open" and reopen immediately.
-        let closed_at: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
-        // Replaced on every open so the previous window's observer is dropped.
-        let activation: Rc<RefCell<Option<Subscription>>> = Rc::new(RefCell::new(None));
+        // World clocks. Created after the calendar item, so it sits to its left.
+        let (clocks_item, clocks_clicks) =
+            StatusItem::with_image(mtm, &menu_bar_icon::globe_image(), Some("DaybarClocks"));
+        let clocks_item = Rc::new(clocks_item);
+        clocks_item.set_visible(prefs::show_clocks());
+        let clocks = cx.new(|cx| {
+            if stub {
+                ClocksPopover::with_system_clock(Cities::stub(), Box::new(|_| {}), cx)
+            } else {
+                ClocksPopover::with_system_clock(
+                    prefs::load_cities(),
+                    Box::new(prefs::save_cities),
+                    cx,
+                )
+            }
+        });
+        let clocks_window: WindowSlot<ClocksPopover> = Rc::new(RefCell::new(None));
+
+        // Low battery. In the menu bar only while a device is low.
+        let battery_item = Rc::new(InfoItem::new(mtm, "DaybarBattery"));
+        // The last levels read, so flipping the switch in the menu can show or
+        // hide the item without waiting for the next read.
+        let levels: Rc<RefCell<Vec<Device>>> = Rc::new(RefCell::new(Vec::new()));
 
         // Esc (and anything else the view treats as a dismissal) closes.
         cx.subscribe(&popover, {
             let window = window.clone();
             let store = store.clone();
+            let clocks_item = clocks_item.clone();
+            let clocks_window = clocks_window.clone();
+            let battery_item = battery_item.clone();
+            let levels = levels.clone();
             move |popover, event, cx| match event {
                 PopoverEvent::Close => {
                     close_popover(&window, cx);
@@ -92,25 +125,31 @@ fn main() {
                 PopoverEvent::Refresh => {
                     refresh_in_background(cx, store.clone(), popover, false);
                 }
+                // The "···" menu's switches for the other two items.
+                PopoverEvent::ItemsChanged => {
+                    let show_clocks = prefs::show_clocks();
+                    clocks_item.set_visible(show_clocks);
+                    if !show_clocks {
+                        close_popover(&clocks_window, cx);
+                    }
+                    show_low_battery(mtm, &battery_item, &levels.borrow());
+                }
+            }
+        })
+        .detach();
+        cx.subscribe(&clocks, {
+            let clocks_window = clocks_window.clone();
+            move |_, event, cx| match event {
+                ClocksEvent::Close => {
+                    close_popover(&clocks_window, cx);
+                }
             }
         })
         .detach();
 
-        // The list grows and shrinks with the day and the Day/Week toggle, so
-        // keep the panel sized to the content.
-        cx.observe(&popover, {
-            let window = window.clone();
-            move |popover, cx| {
-                let Some(handle) = *window.borrow() else {
-                    return;
-                };
-                let height = popover.read(cx).preferred_height();
-                let _ = handle.update(cx, |_, window, _| {
-                    window.resize(size(theme::POPOVER_WIDTH, height))
-                });
-            }
-        })
-        .detach();
+        // Both panels grow and shrink with their content.
+        keep_sized(cx, &popover, &window);
+        keep_sized(cx, &clocks, &clocks_window);
 
         // First load: this is the call that raises the calendar-access prompt.
         refresh_in_background(cx, store.clone(), popover.clone(), true);
@@ -140,9 +179,17 @@ fn main() {
             let item = item.clone();
             let store = store.clone();
             let popover = popover.clone();
+            let clocks = clocks.clone();
             let mut shown = today;
             async move |cx| loop {
                 cx.background_executor().timer(DATE_TICK).await;
+                // The clocks panel shows minutes; redraw it if it is open.
+                if cx
+                    .update(|cx| clocks.update(cx, |_, cx| cx.notify()))
+                    .is_err()
+                {
+                    break;
+                }
                 let now = Local::now().date_naive();
                 if now == shown {
                     continue;
@@ -168,60 +215,143 @@ fn main() {
         })
         .detach();
 
+        // Battery levels: read now, then every minute.
         cx.spawn({
-            let item = item.clone();
-            let store = store.clone();
-            let popover = popover.clone();
-            let closed_at = closed_at.clone();
-            async move |cx| {
-                while let Some(event) = clicks.next().await {
-                    if event == StatusItemEvent::ClickedOutside {
-                        if cx.update(|cx| close_popover(&window, cx)).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-
-                    let anchor = item.screen_rect(mtm);
-                    let result = cx.update(|cx| {
-                        // A click while the popover is up is a toggle.
-                        if close_popover(&window, cx) {
-                            closed_at.set(None);
-                            return;
-                        }
-                        // The panel may have closed itself on focus loss a
-                        // moment ago because of *this* click; don't reopen.
-                        if closed_at.take().is_some_and(|t| t.elapsed() < TOGGLE_GRACE) {
-                            return;
-                        }
-                        popover.update(cx, |this, cx| this.reset(cx));
-                        let height = popover.read(cx).preferred_height();
-                        match open_popover(
-                            cx,
-                            anchor,
-                            height,
-                            popover.clone(),
-                            &activation,
-                            &window,
-                            &closed_at,
-                        ) {
-                            Ok(handle) => *window.borrow_mut() = Some(handle),
-                            Err(err) => eprintln!("daybar: could not open popover: {err}"),
-                        }
-                        // Opening always re-reads the calendar.
-                        // Access was already prompted for at startup; a prompt
-                        // here would block the refresh behind a modal the user
-                        // may ignore.
-                        refresh_in_background(cx, store.clone(), popover.clone(), false);
-                    });
-                    if result.is_err() {
-                        break; // app is shutting down
-                    }
+            let battery_item = battery_item.clone();
+            let levels = levels.clone();
+            let clocks = clocks.clone();
+            async move |cx| loop {
+                let read = if stub {
+                    battery::stub()
+                } else {
+                    // `pmset` is a subprocess; keep it off the main thread.
+                    cx.background_executor()
+                        .spawn(async { battery::read() })
+                        .await
+                };
+                let applied = cx.update(|cx| {
+                    show_low_battery(mtm, &battery_item, &read);
+                    *levels.borrow_mut() = read.clone();
+                    clocks.update(cx, |this, cx| this.set_devices(read, cx));
+                });
+                if applied.is_err() {
+                    break; // app is shutting down
                 }
+                cx.background_executor().timer(BATTERY_EVERY).await;
             }
         })
         .detach();
+
+        run_clicks(cx, mtm, item, clicks, popover.clone(), window, {
+            let popover = popover.clone();
+            move |cx| {
+                popover.update(cx, |this, cx| this.reset(cx));
+                // Opening always re-reads the calendar.
+                // Access was already prompted for at startup; a prompt
+                // here would block the refresh behind a modal the user
+                // may ignore.
+                refresh_in_background(cx, store.clone(), popover.clone(), false);
+            }
+        });
+        run_clicks(
+            cx,
+            mtm,
+            clocks_item,
+            clocks_clicks,
+            clocks.clone(),
+            clocks_window,
+            move |cx| clocks.update(cx, |this, cx| this.reset(cx)),
+        );
     });
+}
+
+/// Put the low-battery item in the menu bar when a device is low and the
+/// switch is on, and take it out otherwise.
+fn show_low_battery(mtm: MainThreadMarker, item: &InfoItem, devices: &[Device]) {
+    let low: Vec<_> = battery::low(devices)
+        .iter()
+        .map(|d| (d.kind, d.percent))
+        .collect();
+    let image = prefs::show_low_battery()
+        .then(|| menu_bar_icon::low_battery_image(&low))
+        .flatten();
+    match image {
+        Some(image) => {
+            let lines: Vec<String> = devices.iter().map(Device::summary).collect();
+            item.show(mtm, &image, &lines);
+        }
+        None => item.hide(),
+    }
+}
+
+/// Keep a popover's window sized to its view: the calendar's list grows and
+/// shrinks with the day, the clocks panel with its cities and suggestions.
+fn keep_sized<V: PopoverView>(cx: &mut App, view: &Entity<V>, window: &WindowSlot<V>) {
+    cx.observe(view, {
+        let window = window.clone();
+        move |view, cx| {
+            let Some(handle) = *window.borrow() else {
+                return;
+            };
+            let size = view.read(cx).panel_size();
+            let _ = handle.update(cx, |_, window, _| window.resize(size));
+        }
+    })
+    .detach();
+}
+
+/// Drive one status item: a click opens its popover under it, a second click
+/// or a click anywhere else closes it. `on_open` runs just before the window
+/// is shown, to put the view back in its starting state.
+fn run_clicks<V: PopoverView>(
+    cx: &mut App,
+    mtm: MainThreadMarker,
+    item: Rc<StatusItem>,
+    mut clicks: UnboundedReceiver<StatusItemEvent>,
+    view: Entity<V>,
+    window: WindowSlot<V>,
+    on_open: impl Fn(&mut App) + 'static,
+) {
+    // When the popover closed itself (focus loss). A click on the status
+    // item takes focus away first, so without this the close-then-click
+    // ordering would read as "nothing was open" and reopen immediately.
+    let closed_at: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
+    // Replaced on every open so the previous window's observer is dropped.
+    let activation: Rc<RefCell<Option<Subscription>>> = Rc::new(RefCell::new(None));
+
+    cx.spawn(async move |cx| {
+        while let Some(event) = clicks.next().await {
+            if event == StatusItemEvent::ClickedOutside {
+                if cx.update(|cx| close_popover(&window, cx)).is_err() {
+                    break;
+                }
+                continue;
+            }
+
+            let anchor = item.screen_rect(mtm);
+            let result = cx.update(|cx| {
+                // A click while the popover is up is a toggle.
+                if close_popover(&window, cx) {
+                    closed_at.set(None);
+                    return;
+                }
+                // The panel may have closed itself on focus loss a
+                // moment ago because of *this* click; don't reopen.
+                if closed_at.take().is_some_and(|t| t.elapsed() < TOGGLE_GRACE) {
+                    return;
+                }
+                on_open(cx);
+                match open_popover(cx, anchor, view.clone(), &activation, &window, &closed_at) {
+                    Ok(handle) => *window.borrow_mut() = Some(handle),
+                    Err(err) => eprintln!("daybar: could not open popover: {err}"),
+                }
+            });
+            if result.is_err() {
+                break; // app is shutting down
+            }
+        }
+    })
+    .detach();
 }
 
 /// Fetch the calendar off the main thread, then re-render the popover.
@@ -250,7 +380,7 @@ fn refresh_in_background(
 }
 
 /// Close the popover if one is open. Returns whether it closed something.
-fn close_popover(window: &WindowSlot, cx: &mut App) -> bool {
+fn close_popover<V: 'static>(window: &WindowSlot<V>, cx: &mut App) -> bool {
     let handle = window.borrow_mut().take();
     match handle {
         // A stale handle (the window is already gone) updates with an error;
@@ -260,17 +390,15 @@ fn close_popover(window: &WindowSlot, cx: &mut App) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn open_popover(
+fn open_popover<V: PopoverView>(
     cx: &mut App,
     anchor: Option<ScreenRect>,
-    height: Pixels,
-    popover: Entity<Popover>,
+    popover: Entity<V>,
     activation: &Rc<RefCell<Option<Subscription>>>,
-    window_slot: &WindowSlot,
+    window_slot: &WindowSlot<V>,
     closed_at: &Rc<Cell<Option<std::time::Instant>>>,
-) -> anyhow::Result<WindowHandle<Popover>> {
-    let bounds = popover_bounds(cx, anchor, height);
+) -> anyhow::Result<WindowHandle<V>> {
+    let bounds = popover_bounds(cx, anchor, popover.read(cx).panel_size());
 
     let activation = activation.clone();
     let window_slot = window_slot.clone();
@@ -326,15 +454,14 @@ fn open_popover(
 }
 
 /// Place the popover directly under the status item, clamped to the screen.
-fn popover_bounds(cx: &App, anchor: Option<ScreenRect>, height: Pixels) -> Bounds<Pixels> {
+fn popover_bounds(cx: &App, anchor: Option<ScreenRect>, popover: Size<Pixels>) -> Bounds<Pixels> {
     let display_bounds = cx.primary_display().map(|d| d.bounds()).unwrap_or(Bounds {
         origin: point(px(0.), px(0.)),
-        size: size(px(1440.), px(900.)),
+        size: gpui::size(px(1440.), px(900.)),
     });
     let screen_width: f32 = display_bounds.size.width.into();
 
-    let popover: Size<Pixels> = size(theme::POPOVER_WIDTH, height);
-    let width: f32 = theme::POPOVER_WIDTH.into();
+    let width: f32 = popover.width.into();
     let gap: f32 = theme::POPOVER_TOP_GAP.into();
 
     let (x, y) = match anchor {

@@ -69,6 +69,16 @@ pub struct Theme {
     pub event_bar: Rgba,
     /// The "–" placeholder in the week list.
     pub placeholder: Rgba,
+    /// World clocks: the empty part of a city's day bar and the slider track.
+    pub track: Rgba,
+    /// World clocks: a city's working hours on its day bar.
+    pub band: Rgba,
+    /// World clocks: working hours in a city that is at work right now.
+    pub band_active: Rgba,
+    /// World clocks: the line and slider thumb marking the time shown.
+    pub now_line: Rgba,
+    /// A device that is low on battery.
+    pub low: Rgba,
 }
 
 /// Light appearance (the mockup's own palette).
@@ -98,6 +108,11 @@ pub const LIGHT: Theme = Theme {
     menu_bg: hex(0xf7f7f9),
     event_bar: hex(0x8e8e93),
     placeholder: hex(0xc7c7cc),
+    track: hex_a(0x000000, 0.07),
+    band: hex_a(0x000000, 0.20),
+    band_active: hex_a(0x000000, 0.52),
+    now_line: hex(0xf08c00),
+    low: hex(0xff3b30),
 };
 
 /// Dark appearance: the same roles against a dark material.
@@ -127,6 +142,11 @@ pub const DARK: Theme = Theme {
     menu_bg: hex(0x3a3a3c),
     event_bar: hex(0x8e8e93),
     placeholder: hex(0x636366),
+    track: hex_a(0xffffff, 0.10),
+    band: hex_a(0xffffff, 0.32),
+    band_active: hex_a(0xffffff, 0.80),
+    now_line: hex(0xff9f0a),
+    low: hex(0xff453a),
 };
 
 impl Default for Theme {
@@ -152,6 +172,8 @@ pub const PAST_OPACITY: f32 = 0.45;
 
 /// Popover width. Fixed; height grows with content.
 pub const POPOVER_WIDTH: Pixels = px(300.);
+/// Width of the world clocks panel: wider, to give the day bars room.
+pub const CLOCKS_WIDTH: Pixels = px(380.);
 /// Corner radius of the popover.
 pub const POPOVER_RADIUS: Pixels = px(11.);
 /// Gap between the menu bar and the top of the popover.

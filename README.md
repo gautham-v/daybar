@@ -28,8 +28,23 @@ make install   # builds Daybar.app, copies it to /Applications, launches it
 ```
 
 `make run` builds and launches from `target/` instead; `cargo run --example popover_preview`
-shows the popover over stub data, and `DAYBAR_STUB=1 target/Daybar.app/Contents/MacOS/daybar`
-runs the real bundle over it.
+and `--example clocks_preview` show the two panels over stub data, and
+`DAYBAR_STUB=1 target/Daybar.app/Contents/MacOS/daybar` runs the real bundle over it. Without
+Xcode (Command Line Tools only) the Makefile builds with `--features runtime_shaders`; pass that
+to `cargo run` yourself.
+
+## World clocks and low battery
+
+Two more items sit beside the calendar, so the World Clock and Batteries widgets can go. Each has
+a switch in the `···` menu.
+
+The globe opens a panel with one row per city: the time there, how far it is from you, and a bar
+with its 9 to 6 laid on your own day. Drag a bar (or press `←` `→`) to see every city at another
+time of day. Type a city name to add it; `×` removes one.
+
+The battery item is only in the menu bar while the Mac or an accessory is under 20% and not
+charging, and shows which one. It can only show devices that report a level to macOS, the same
+ones the Batteries widget lists.
 
 ## Keys
 

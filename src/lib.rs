@@ -7,9 +7,12 @@
 
 #![allow(dead_code)]
 
+pub mod battery;
 pub mod calendar;
+pub mod clocks;
 pub mod launch_at_login;
 pub mod menu_bar_icon;
 pub mod model;
+pub mod prefs;
 pub mod status_item;
 pub mod ui;

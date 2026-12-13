@@ -79,3 +79,39 @@ Reference: `docs/mockup-v2-inline-expand.dc.html` (option A, approved).
   list); Left/Right still move days; Esc collapses an expanded row first, then closes the popover.
 - Model: extend `Event` with `calendar_color: Option<Rgba-ish (r,g,b)>`, `notes: Option<String>`,
   `url: Option<String>`, `attendees: Vec<String>`, `is_current_user_attendee` handled in mapping.
+
+## v3 — world clocks and a low-battery warning (2026-12-12)
+Two more menu bar items beside the calendar, each with a switch in the "···" menu (on by
+default, saved in `NSUserDefaults`). They replace the World Clock and Batteries desktop widgets.
+
+### World clocks
+- Menu bar item: a 16pt template globe (`menu_bar_icon::globe_image`). Click toggles a 380px panel
+  (`src/ui/clocks_popover.rs`), opened and dismissed exactly like the calendar popover.
+- One row per city: name, "Tomorrow · +8 hrs" against home, a day bar, the time there. Home is the
+  Mac's own zone and is always the first row at its offset; rows run west to east.
+- The day bar is home's day, midnight to midnight. A band marks 9 AM to 6 PM in that city
+  (brighter while the city is inside it); an orange line marks the time shown.
+- Drag any bar, drag the slider under them, or press ← →, to move the time shown in 15-minute
+  steps. Every row follows; the header reads "If it is 9:00 AM in Seattle"; a faint line stays at
+  the real now. "Back to now" or Esc returns. Reopening the panel always starts at now.
+- Add a city by typing: printable keys go into the field, up to five matches are offered, ↑ ↓
+  pick one, Enter or a click adds it. The catalog is every IANA zone's city plus common cities
+  that share a zone (`clocks::catalog`). A city in home's own zone renames home instead of adding
+  a second row at +0. "×" on a row removes it. The list is saved on every change.
+- Esc: clears the field, then returns to now, then closes.
+- The bottom line lists every battery level macOS reports, low ones in red.
+
+### Low battery
+- Levels come from `pmset -g accps`, read every 60 seconds off the main thread
+  (`src/battery.rs`): the Mac plus any accessory that reports a level to macOS. An accessory that
+  does not report one cannot be shown.
+- A device is low under 20% while it is not charging. While any device is low, a menu bar item
+  shows each low device's glyph and percentage in the system red (not a template image); its menu
+  lists every device's level. With nothing low, the item is not in the menu bar at all.
+
+### Layout
+- `src/clocks.rs` — cities, offsets, working-hours spans, scrubbing, the catalog (pure, tested)
+- `src/battery.rs` — `pmset` parsing and the low rule (pure, tested)
+- `src/prefs.rs` — the two switches and the saved cities
+- `src/ui/clocks_popover.rs` — the panel; driven by real key and mouse events in its tests
+- `examples/clocks_preview.rs` — the panel in a window over stub cities and levels

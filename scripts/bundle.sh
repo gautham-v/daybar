@@ -18,7 +18,15 @@ BIN="${DAYBAR_BIN:-$TARGET_DIR/release/daybar}"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
 
 if [ -z "${DAYBAR_BIN:-}" ]; then
-  cargo build --release --manifest-path "$ROOT/Cargo.toml"
+  # gpui compiles its Metal shaders at build time with Xcode's `metal` tool.
+  # A machine with only the Command Line Tools does not have it; compile them
+  # at launch there instead.
+  FEATURES=()
+  if ! xcrun -f metal >/dev/null 2>&1; then
+    echo "note: no Metal compiler (Xcode is not installed); building with runtime shaders"
+    FEATURES=(--features runtime_shaders)
+  fi
+  cargo build --release --manifest-path "$ROOT/Cargo.toml" ${FEATURES[@]+"${FEATURES[@]}"}
 fi
 
 rm -rf "$APP"

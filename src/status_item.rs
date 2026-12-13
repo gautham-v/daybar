@@ -13,7 +13,8 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSCellImagePosition, NSControl, NSEvent,
-    NSEventMask, NSScreen, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSEventMask, NSImage, NSMenu, NSMenuItem, NSScreen, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSPoint, NSRect, NSString};
 
@@ -92,17 +93,32 @@ impl StatusItem {
         mtm: MainThreadMarker,
         day_number: u32,
     ) -> (Self, UnboundedReceiver<StatusItemEvent>) {
+        Self::with_image(mtm, &menu_bar_icon::calendar_image(day_number), None)
+    }
+
+    /// Install a menu bar item that shows `image` and reports its clicks.
+    ///
+    /// `autosave_name` is how macOS remembers where the user dragged the item;
+    /// the calendar item predates it and keeps the system's default name.
+    pub fn with_image(
+        mtm: MainThreadMarker,
+        image: &NSImage,
+        autosave_name: Option<&str>,
+    ) -> (Self, UnboundedReceiver<StatusItemEvent>) {
         let (tx, rx) = mpsc::unbounded();
         let tx_outside = tx.clone();
         let target = StatusItemTarget::new(tx);
 
         let bar = NSStatusBar::systemStatusBar();
         let item = bar.statusItemWithLength(NSVariableStatusItemLength);
+        if let Some(name) = autosave_name {
+            item.setAutosaveName(Some(&NSString::from_str(name)));
+        }
 
         if let Some(button) = item.button(mtm) {
             unsafe {
                 button.setTitle(&NSString::from_str(""));
-                button.setImage(Some(&menu_bar_icon::calendar_image(day_number)));
+                button.setImage(Some(image));
                 button.setImagePosition(NSCellImagePosition::ImageOnly);
 
                 let control: &NSControl = &button;
@@ -131,6 +147,11 @@ impl StatusItem {
         }
     }
 
+    /// Put the item in the menu bar, or take it out.
+    pub fn set_visible(&self, visible: bool) {
+        self.item.setVisible(visible);
+    }
+
     /// The status item button's frame, in gpui screen coordinates.
     ///
     /// AppKit hands back a bottom-left-origin rect on the status bar's own
@@ -149,6 +170,56 @@ impl StatusItem {
             width: frame.size.width as f32,
             height: frame.size.height as f32,
         })
+    }
+}
+
+/// A menu bar item that only informs: an image, and a menu of plain lines
+/// under it. Used for the low-battery item, which is in the bar only while a
+/// device is low, so it has no popover and nothing to click through to.
+pub struct InfoItem {
+    item: Retained<NSStatusItem>,
+}
+
+impl InfoItem {
+    /// Create the item, hidden until [`InfoItem::show`] is called.
+    pub fn new(mtm: MainThreadMarker, autosave_name: &str) -> Self {
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        item.setAutosaveName(Some(&NSString::from_str(autosave_name)));
+        if let Some(button) = item.button(mtm) {
+            button.setTitle(&NSString::from_str(""));
+            button.setImagePosition(NSCellImagePosition::ImageOnly);
+        }
+        item.setVisible(false);
+        Self { item }
+    }
+
+    /// Show `image` in the menu bar, with `lines` in the menu under it.
+    pub fn show(&self, mtm: MainThreadMarker, image: &NSImage, lines: &[String]) {
+        if let Some(button) = self.item.button(mtm) {
+            button.setImage(Some(image));
+        }
+        let menu = NSMenu::new(mtm);
+        for line in lines {
+            // No action: the lines are a readout, so AppKit draws them
+            // disabled, which is also how the system's own battery menu
+            // presents its levels.
+            let entry = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    mtm.alloc(),
+                    &NSString::from_str(line),
+                    None,
+                    &NSString::from_str(""),
+                )
+            };
+            menu.addItem(&entry);
+        }
+        self.item.setMenu(Some(&menu));
+        self.item.setVisible(true);
+    }
+
+    /// Take the item out of the menu bar.
+    pub fn hide(&self) {
+        self.item.setVisible(false);
     }
 }
 
