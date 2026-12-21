@@ -411,8 +411,13 @@ pub fn slack_image(mark: Mark) -> Retained<NSImage> {
 
 // ── Recent Google Docs: a page ───────────────────────────────────────────────
 
-pub const PAGE_WIDTH: f64 = 13.0;
-pub const PAGE_HEIGHT: f64 = 16.0;
+/// The page is drawn in a 13 by 16 box and scaled down to this height, which
+/// is about what the calendar box and the globe measure in the menu bar. At
+/// the full 16 a filled shape looked bigger than its outlined neighbours.
+pub const PAGE_HEIGHT: f64 = 13.5;
+const PAGE_DRAWN: (f64, f64) = (13.0, 16.0);
+const PAGE_SCALE: f64 = PAGE_HEIGHT / PAGE_DRAWN.1;
+pub const PAGE_WIDTH: f64 = PAGE_DRAWN.0 * PAGE_SCALE;
 
 /// A template [`NSImage`] of a page: filled, with round corners, the top
 /// right corner folded over, and two lines of text cut out of it, the second
@@ -427,7 +432,8 @@ pub fn docs_image() -> Retained<NSImage> {
         CGContext::set_should_antialias(cg, true);
         CGContext::set_gray_fill_color(cg, 0.0, 1.0);
 
-        let (w, h) = (PAGE_WIDTH, PAGE_HEIGHT);
+        CGContext::scale_ctm(cg, PAGE_SCALE, PAGE_SCALE);
+        let (w, h) = PAGE_DRAWN;
         let corner = 2.4;
         let fold = 4.4;
         // Half the gap between the page and its folded corner.
