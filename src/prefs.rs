@@ -1,7 +1,7 @@
 //! The few settings daybar keeps, in the app's own `NSUserDefaults` domain
 //! (`com.gauthamv.daybar` when running from the bundle).
 //!
-//! Two switches for the extra menu bar items, and the world-clock cities.
+//! A switch for each extra in the menu bar, and the world-clock cities.
 //! Nothing here is cached: every read goes to `NSUserDefaults`, which is
 //! already an in-memory store, so the "···" menu's checkmarks always agree
 //! with what was last written.
@@ -12,6 +12,10 @@ use crate::clocks::{self, Cities};
 
 const SHOW_CLOCKS: &str = "ShowClocks";
 const SHOW_LOW_BATTERY: &str = "ShowLowBattery";
+const SHOW_NEXT_MEETING: &str = "ShowNextMeeting";
+const SHOW_SLACK: &str = "ShowSlackUnread";
+const SHOW_DOCS: &str = "ShowRecentDocs";
+const DOCS_TAB_MARKER: &str = "DocsTabMarker";
 const CLOCKS_HOME: &str = "ClocksHome";
 const CLOCKS_CITIES: &str = "ClocksCities";
 
@@ -21,6 +25,11 @@ fn flag(key: &str) -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = NSString::from_str(key);
     defaults.objectForKey(&key).is_none() || defaults.boolForKey(&key)
+}
+
+/// Read a switch that is off until someone turns it on.
+fn opt_in(key: &str) -> bool {
+    NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(key))
 }
 
 fn set_flag(key: &str, on: bool) {
@@ -43,6 +52,53 @@ pub fn show_low_battery() -> bool {
 
 pub fn set_show_low_battery(on: bool) {
     set_flag(SHOW_LOW_BATTERY, on);
+}
+
+/// Whether the next meeting is written beside the calendar glyph.
+pub fn show_next_meeting() -> bool {
+    flag(SHOW_NEXT_MEETING)
+}
+
+pub fn set_show_next_meeting(on: bool) {
+    set_flag(SHOW_NEXT_MEETING, on);
+}
+
+/// Whether waiting Slack messages get a menu bar item. Off until asked for:
+/// not everyone runs Slack.
+pub fn show_slack() -> bool {
+    opt_in(SHOW_SLACK)
+}
+
+pub fn set_show_slack(on: bool) {
+    set_flag(SHOW_SLACK, on);
+}
+
+/// Whether the recent Google Docs item is in the menu bar. Off until asked
+/// for, because it reads the browser's history.
+pub fn show_docs() -> bool {
+    opt_in(SHOW_DOCS)
+}
+
+pub fn set_show_docs(on: bool) {
+    set_flag(SHOW_DOCS, on);
+}
+
+/// A fragment to put on a document's address when opening it, for a browser
+/// set up to switch to the tab already showing that document (see
+/// `docs::Doc::open_url`). There is no switch for it in the menu:
+/// `defaults write com.gauthamv.daybar DocsTabMarker <fragment>`.
+pub fn docs_tab_marker() -> Option<String> {
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str(DOCS_TAB_MARKER))
+        .map(|s| s.to_string())
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// The name of whoever is logged in, as macOS has it ("Ada Lovelace"). Not a
+/// setting, but the same kind of read: the menu bar label drops it from
+/// titles like "Ada / Grace".
+pub fn user_name() -> String {
+    objc2_foundation::NSFullUserName().to_string()
 }
 
 /// The saved world-clock list, with home in the Mac's current zone.

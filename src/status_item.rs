@@ -12,11 +12,15 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSCellImagePosition, NSControl, NSEvent,
-    NSEventMask, NSImage, NSMenu, NSMenuItem, NSScreen, NSStatusBar, NSStatusItem,
+    NSApplication, NSApplicationActivationPolicy, NSAttributedStringNSStringDrawing,
+    NSCellImagePosition, NSColor, NSControl, NSEvent, NSEventMask, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuItem, NSMutableParagraphStyle,
+    NSParagraphStyleAttributeName, NSScreen, NSStatusBar, NSStatusItem, NSTextAlignment, NSTextTab,
     NSVariableStatusItemLength,
 };
-use objc2_foundation::{NSPoint, NSRect, NSString};
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSPoint, NSRect, NSString,
+};
 
 use crate::menu_bar_icon;
 
@@ -147,6 +151,30 @@ impl StatusItem {
         }
     }
 
+    /// Write `text` beside the glyph, or go back to the glyph alone when it
+    /// is empty. The text is a plain button title, so the menu bar draws it in
+    /// its own font and colour.
+    pub fn set_label(&self, mtm: MainThreadMarker, text: &str) {
+        let Some(button) = self.item.button(mtm) else {
+            return;
+        };
+        // A space of air between the glyph and the first letter.
+        let title = if text.is_empty() {
+            String::new()
+        } else {
+            format!(" {text}")
+        };
+        if button.title().to_string() == title {
+            return;
+        }
+        button.setTitle(&NSString::from_str(&title));
+        button.setImagePosition(if title.is_empty() {
+            NSCellImagePosition::ImageOnly
+        } else {
+            NSCellImagePosition::ImageLeading
+        });
+    }
+
     /// Put the item in the menu bar, or take it out.
     pub fn set_visible(&self, visible: bool) {
         self.item.setVisible(visible);
@@ -221,6 +249,240 @@ impl InfoItem {
     pub fn hide(&self) {
         self.item.setVisible(false);
     }
+}
+
+struct ActionIvars {
+    run: Box<dyn Fn(isize)>,
+}
+
+define_class!(
+    // The target of a control or a menu row that should run a Rust closure.
+    // The closure is handed the sender's `tag`, which is how one target
+    // serves every row of a menu.
+    #[unsafe(super(NSObject))]
+    #[name = "DaybarActionTarget"]
+    #[ivars = ActionIvars]
+    struct ActionTarget;
+
+    unsafe impl NSObjectProtocol for ActionTarget {}
+
+    impl ActionTarget {
+        #[unsafe(method(daybarAction:))]
+        fn fire(&self, sender: *mut AnyObject) {
+            // Both senders used here, NSMenuItem and NSControl, have a tag.
+            let tag: isize = match unsafe { sender.as_ref() } {
+                Some(sender) => unsafe { msg_send![sender, tag] },
+                None => 0,
+            };
+            (self.ivars().run)(tag);
+        }
+    }
+);
+
+impl ActionTarget {
+    fn new(run: impl Fn(isize) + 'static) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(ActionIvars { run: Box::new(run) });
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// A menu bar item that is only there while it has something to say, and
+/// does one thing when clicked. Used for Slack: in the bar while messages are
+/// waiting, and a click brings Slack forward.
+pub struct ActionItem {
+    item: Retained<NSStatusItem>,
+    // Held so the target outlives the button's unretained `target` pointer.
+    _target: Retained<ActionTarget>,
+}
+
+impl ActionItem {
+    /// Create the item, hidden until [`ActionItem::show`] is called.
+    pub fn new(mtm: MainThreadMarker, autosave_name: &str, on_click: impl Fn() + 'static) -> Self {
+        let target = ActionTarget::new(move |_| on_click());
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        item.setAutosaveName(Some(&NSString::from_str(autosave_name)));
+        if let Some(button) = item.button(mtm) {
+            unsafe {
+                button.setTitle(&NSString::from_str(""));
+                button.setImagePosition(NSCellImagePosition::ImageOnly);
+                let control: &NSControl = &button;
+                control.setTarget(Some(&*target));
+                control.setAction(Some(sel!(daybarAction:)));
+            }
+        }
+        item.setVisible(false);
+        Self {
+            item,
+            _target: target,
+        }
+    }
+
+    /// Show `image` in the menu bar, with `tooltip` on hover.
+    pub fn show(&self, mtm: MainThreadMarker, image: &NSImage, tooltip: &str) {
+        if let Some(button) = self.item.button(mtm) {
+            button.setImage(Some(image));
+            button.setToolTip(Some(&NSString::from_str(tooltip)));
+        }
+        self.item.setVisible(true);
+    }
+
+    /// Take the item out of the menu bar.
+    pub fn hide(&self) {
+        self.item.setVisible(false);
+    }
+}
+
+/// One clickable row of a [`ListItem`]'s menu.
+pub struct ListRow {
+    pub title: String,
+    /// Shown at the right edge in the secondary colour; may be empty.
+    pub detail: String,
+    pub image: Option<Retained<NSImage>>,
+}
+
+/// The widest a row's title is drawn before it is cut, and where the detail
+/// column's right edge sits, in points.
+const LIST_TITLE_MAX: f64 = 262.0;
+const LIST_DETAIL_EDGE: f64 = 318.0;
+
+/// A menu bar item whose menu is a list of things to open. Used for the
+/// recent Google Docs.
+pub struct ListItem {
+    item: Retained<NSStatusItem>,
+    // The current menu's target; replaced with the menu.
+    target: std::cell::RefCell<Option<Retained<ActionTarget>>>,
+}
+
+impl ListItem {
+    pub fn new(mtm: MainThreadMarker, image: &NSImage, autosave_name: &str) -> Self {
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        item.setAutosaveName(Some(&NSString::from_str(autosave_name)));
+        if let Some(button) = item.button(mtm) {
+            button.setTitle(&NSString::from_str(""));
+            button.setImage(Some(image));
+            button.setImagePosition(NSCellImagePosition::ImageOnly);
+        }
+        Self {
+            item,
+            target: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// Put the item in the menu bar, or take it out.
+    pub fn set_visible(&self, visible: bool) {
+        self.item.setVisible(visible);
+    }
+
+    /// Replace the menu: a heading, `rows`, then `extra` under a separator.
+    /// `empty` is shown in place of the rows when there are none. `on_pick`
+    /// gets the index of the row clicked, `extra` counting on from `rows`.
+    pub fn set_rows(
+        &self,
+        mtm: MainThreadMarker,
+        heading: &str,
+        rows: &[ListRow],
+        empty: &str,
+        extra: &[&str],
+        on_pick: impl Fn(usize) + 'static,
+    ) {
+        let target = ActionTarget::new(move |tag| on_pick(tag.max(0) as usize));
+        let menu = NSMenu::new(mtm);
+        let plain = |title: &str| unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &NSString::from_str(title),
+                None,
+                &NSString::from_str(""),
+            )
+        };
+        let wire = |entry: &NSMenuItem, index: usize| unsafe {
+            entry.setTarget(Some(&*target));
+            entry.setAction(Some(sel!(daybarAction:)));
+            entry.setTag(index as isize);
+        };
+
+        menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
+            &NSString::from_str(heading),
+            mtm,
+        ));
+        if rows.is_empty() {
+            // No action, so AppKit draws it disabled: a readout, not a row.
+            menu.addItem(&plain(empty));
+        }
+        for (index, row) in rows.iter().enumerate() {
+            let entry = plain(&row.title);
+            entry.setAttributedTitle(Some(&row_title(&row.title, &row.detail)));
+            entry.setImage(row.image.as_deref());
+            wire(&entry, index);
+            menu.addItem(&entry);
+        }
+        if !extra.is_empty() {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        for (offset, title) in extra.iter().enumerate() {
+            let entry = plain(title);
+            wire(&entry, rows.len() + offset);
+            menu.addItem(&entry);
+        }
+
+        self.item.setMenu(Some(&menu));
+        // Menu rows do not retain their target; keep it for as long as the menu.
+        *self.target.borrow_mut() = Some(target);
+    }
+}
+
+/// A row's title with its detail right-aligned in a column of its own, the
+/// way a menu shows a keyboard shortcut. A long title is cut with an ellipsis
+/// so it never runs into that column.
+fn row_title(title: &str, detail: &str) -> Retained<NSAttributedString> {
+    let font = NSFont::menuFontOfSize(0.0);
+    let style = NSMutableParagraphStyle::new();
+    let tab = unsafe {
+        NSTextTab::initWithTextAlignment_location_options(
+            NSTextTab::alloc(),
+            NSTextAlignment::Right,
+            LIST_DETAIL_EDGE,
+            &NSDictionary::new(),
+        )
+    };
+    style.setTabStops(Some(&NSArray::from_retained_slice(&[tab])));
+
+    let styled = |text: &str, color: &NSColor| unsafe {
+        let attrs = NSDictionary::from_slices(
+            &[
+                NSFontAttributeName,
+                NSForegroundColorAttributeName,
+                NSParagraphStyleAttributeName,
+            ],
+            &[&*font as &AnyObject, color, &*style],
+        );
+        // Safety: a font, a colour and a paragraph style are the documented
+        // types for those keys.
+        NSAttributedString::new_with_attributes(&NSString::from_str(text), &attrs)
+    };
+
+    let label = NSColor::labelColor();
+    let mut shown = title.to_string();
+    while shown.chars().count() > 1 && styled(&shown, &label).size().width > LIST_TITLE_MAX {
+        // Drop the ellipsis and one more character, then put the ellipsis back.
+        let keep = shown.trim_end_matches('\u{2026}').chars().count() - 1;
+        shown = shown
+            .chars()
+            .take(keep)
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        shown.push('\u{2026}');
+    }
+
+    let line = NSMutableAttributedString::from_attributed_nsstring(&styled(&shown, &label));
+    if !detail.is_empty() {
+        line.appendAttributedString(&styled(
+            &format!("\t{detail}"),
+            &NSColor::secondaryLabelColor(),
+        ));
+    }
+    Retained::into_super(line)
 }
 
 /// Height of the primary screen (the one whose origin is 0,0), used as the

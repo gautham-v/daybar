@@ -1,16 +1,17 @@
-//! daybar — a macOS menu bar calendar, with world clocks and a low-battery
-//! warning beside it.
+//! daybar — a macOS menu bar calendar, with the next meeting written beside
+//! it, and world clocks, a low-battery warning, waiting Slack messages and
+//! recent Google Docs as items of their own.
 //!
 //! This file owns the plumbing only: the activation policy, the status items,
 //! the popover windows, and the refresh schedule. The views live in
-//! `daybar::ui`, the data in `daybar::calendar`, `daybar::clocks` and
-//! `daybar::battery`.
+//! `daybar::ui`, the data in `daybar::calendar`, `daybar::clocks`,
+//! `daybar::battery`, `daybar::slack` and `daybar::docs`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration as StdDuration;
+use std::time::{Duration as StdDuration, SystemTime};
 
-use chrono::{Datelike, Local};
+use chrono::{Datelike, Local, NaiveDate};
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::StreamExt;
 use gpui::{
@@ -22,9 +23,14 @@ use objc2::MainThreadMarker;
 use daybar::battery::{self, Device};
 use daybar::calendar::{eventkit::EventKitSource, stub::StubSource, CalendarSource, CalendarStore};
 use daybar::clocks::Cities;
+use daybar::docs::{self, Doc};
 use daybar::menu_bar_icon;
+use daybar::model;
 use daybar::prefs;
-use daybar::status_item::{InfoItem, ScreenRect, StatusItem, StatusItemEvent};
+use daybar::slack::{self, Badge};
+use daybar::status_item::{
+    ActionItem, InfoItem, ListItem, ListRow, ScreenRect, StatusItem, StatusItemEvent,
+};
 use daybar::ui::clocks_popover::{ClocksEvent, ClocksPopover};
 use daybar::ui::icons::Assets;
 use daybar::ui::popover::{self, Popover, PopoverEvent};
@@ -37,8 +43,19 @@ const REFRESH_EVERY: StdDuration = StdDuration::from_secs(5 * 60);
 /// "today" stay right without waiting for the 5-minute refresh). An open
 /// clocks panel is redrawn on the same tick, which keeps its minutes current.
 const DATE_TICK: StdDuration = StdDuration::from_secs(30);
+/// Until the calendar has been read once there is no next meeting to write
+/// in the menu bar; look again this soon, so it appears with the first read.
+const FIRST_LOAD_TICK: StdDuration = StdDuration::from_secs(1);
 /// How often battery levels are read. They move slowly; a minute is plenty.
 const BATTERY_EVERY: StdDuration = StdDuration::from_secs(60);
+/// How often Slack's Dock badge is read. A waiting message should show up
+/// within a few seconds, and the read is one short-lived command.
+const SLACK_EVERY: StdDuration = StdDuration::from_secs(5);
+/// How often the browser history is checked for a change. Only its
+/// modification time is looked at unless it moved.
+const DOCS_EVERY: StdDuration = StdDuration::from_secs(10);
+/// How many recent documents the menu lists.
+const DOCS_SHOWN: usize = 8;
 /// Keep the popover this far from the screen edges.
 const SCREEN_MARGIN: f32 = 8.0;
 /// A status-item click that lands this soon after the popover closed itself is
@@ -109,6 +126,23 @@ fn main() {
         // hide the item without waiting for the next read.
         let levels: Rc<RefCell<Vec<Device>>> = Rc::new(RefCell::new(Vec::new()));
 
+        // Slack. In the menu bar only while direct messages or mentions wait.
+        let slack_item = Rc::new(ActionItem::new(mtm, "DaybarSlack", slack::open));
+        // The last badge read, for the same reason as `levels`.
+        let slack_badge: Rc<Cell<Badge>> = Rc::new(Cell::new(Badge::None));
+
+        // Recent Google Docs. The menu is filled by the loop further down.
+        let docs_item = Rc::new(ListItem::new(
+            mtm,
+            &menu_bar_icon::docs_image(),
+            "DaybarDocs",
+        ));
+        docs_item.set_visible(prefs::show_docs());
+        show_docs(mtm, &docs_item, &[], today);
+
+        // Whoever is logged in, to drop their name from one-to-one titles.
+        let me = prefs::user_name();
+
         // Esc (and anything else the view treats as a dismissal) closes.
         cx.subscribe(&popover, {
             let window = window.clone();
@@ -117,6 +151,11 @@ fn main() {
             let clocks_window = clocks_window.clone();
             let battery_item = battery_item.clone();
             let levels = levels.clone();
+            let item = item.clone();
+            let slack_item = slack_item.clone();
+            let slack_badge = slack_badge.clone();
+            let docs_item = docs_item.clone();
+            let me = me.clone();
             move |popover, event, cx| match event {
                 PopoverEvent::Close => {
                     close_popover(&window, cx);
@@ -125,8 +164,11 @@ fn main() {
                 PopoverEvent::Refresh => {
                     refresh_in_background(cx, store.clone(), popover, false);
                 }
-                // The "···" menu's switches for the other two items.
+                // The "···" menu's switches for the label and the other items.
                 PopoverEvent::ItemsChanged => {
+                    show_next_meeting(mtm, &item, &store, &me);
+                    show_slack(mtm, &slack_item, slack_badge.get());
+                    docs_item.set_visible(prefs::show_docs());
                     let show_clocks = prefs::show_clocks();
                     clocks_item.set_visible(show_clocks);
                     if !show_clocks {
@@ -174,18 +216,28 @@ fn main() {
         })
         .detach();
 
-        // Date rollover: keep the menu bar number honest past midnight.
+        // The half-minute tick: the next meeting beside the glyph, and date
+        // rollover, which keeps the menu bar number honest past midnight.
         cx.spawn({
             let item = item.clone();
             let store = store.clone();
             let popover = popover.clone();
             let clocks = clocks.clone();
+            let me = me.clone();
             let mut shown = today;
             async move |cx| loop {
-                cx.background_executor().timer(DATE_TICK).await;
+                let wait = if store.generation() == 0 {
+                    FIRST_LOAD_TICK
+                } else {
+                    DATE_TICK
+                };
+                cx.background_executor().timer(wait).await;
                 // The clocks panel shows minutes; redraw it if it is open.
                 if cx
-                    .update(|cx| clocks.update(cx, |_, cx| cx.notify()))
+                    .update(|cx| {
+                        clocks.update(cx, |_, cx| cx.notify());
+                        show_next_meeting(mtm, &item, &store, &me);
+                    })
                     .is_err()
                 {
                     break;
@@ -242,6 +294,79 @@ fn main() {
         })
         .detach();
 
+        // Slack's badge: read now, then every few seconds while the switch is on.
+        cx.spawn({
+            let slack_item = slack_item.clone();
+            let slack_badge = slack_badge.clone();
+            async move |cx| loop {
+                let badge = if !prefs::show_slack() {
+                    Badge::None
+                } else if stub {
+                    slack::stub()
+                } else {
+                    // `lsappinfo` is a subprocess; keep it off the main thread.
+                    cx.background_executor()
+                        .spawn(async { slack::read() })
+                        .await
+                };
+                if badge != slack_badge.replace(badge)
+                    && cx.update(|_| show_slack(mtm, &slack_item, badge)).is_err()
+                {
+                    break; // app is shutting down
+                }
+                cx.background_executor().timer(SLACK_EVERY).await;
+            }
+        })
+        .detach();
+
+        // Recent documents: reread when the browser history has changed, and
+        // when the day has (the rows say "Today" and weekdays).
+        cx.spawn({
+            let docs_item = docs_item.clone();
+            async move |cx| {
+                let mut seen: Option<(Option<SystemTime>, NaiveDate)> = None;
+                let mut listed: Option<(Vec<Doc>, NaiveDate)> = None;
+                loop {
+                    if prefs::show_docs() {
+                        let today = Local::now().date_naive();
+                        let stamp = if stub {
+                            None
+                        } else {
+                            cx.background_executor()
+                                .spawn(async { docs::stamp() })
+                                .await
+                        };
+                        if seen != Some((stamp, today)) {
+                            seen = Some((stamp, today));
+                            let found = if stub {
+                                docs::stub(today)
+                            } else {
+                                // A file copy and a subprocess; off the main thread.
+                                cx.background_executor()
+                                    .spawn(async { docs::recent(DOCS_SHOWN) })
+                                    .await
+                            };
+                            // Most history changes are not a document being
+                            // opened; leave the menu alone for those.
+                            let now_listed = Some((found, today));
+                            if now_listed != listed {
+                                listed = now_listed;
+                                let (found, _) = listed.as_ref().expect("just set");
+                                if cx
+                                    .update(|_| show_docs(mtm, &docs_item, found, today))
+                                    .is_err()
+                                {
+                                    break; // app is shutting down
+                                }
+                            }
+                        }
+                    }
+                    cx.background_executor().timer(DOCS_EVERY).await;
+                }
+            }
+        })
+        .detach();
+
         run_clicks(cx, mtm, item, clicks, popover.clone(), window, {
             let popover = popover.clone();
             move |cx| {
@@ -282,6 +407,55 @@ fn show_low_battery(mtm: MainThreadMarker, item: &InfoItem, devices: &[Device]) 
         }
         None => item.hide(),
     }
+}
+
+/// Write the next meeting beside the calendar glyph, or take the text away
+/// when the switch is off or the calendar has not been (or cannot be) read.
+fn show_next_meeting(mtm: MainThreadMarker, item: &StatusItem, store: &CalendarStore, me: &str) {
+    let readable = store.generation() > 0 && store.access_state().can_read();
+    let text = if prefs::show_next_meeting() && readable {
+        let now = Local::now().naive_local();
+        model::menu_bar_label(&store.events_on(now.date()), now, me)
+    } else {
+        String::new()
+    };
+    item.set_label(mtm, &text);
+}
+
+/// Put the Slack item in the menu bar while direct messages or mentions are
+/// waiting and the switch is on, and take it out otherwise.
+fn show_slack(mtm: MainThreadMarker, item: &ActionItem, badge: Badge) {
+    if prefs::show_slack() && badge.waiting().is_some() {
+        item.show(mtm, &menu_bar_icon::slack_image(), &badge.summary());
+    } else {
+        item.hide();
+    }
+}
+
+/// Fill the recent-documents menu. A click opens the document in the default
+/// browser; the last row opens Google Drive.
+fn show_docs(mtm: MainThreadMarker, item: &ListItem, found: &[Doc], today: NaiveDate) {
+    let marker = prefs::docs_tab_marker();
+    let urls: Vec<String> = found
+        .iter()
+        .map(|doc| doc.open_url(marker.as_deref()))
+        .collect();
+    let rows: Vec<ListRow> = found
+        .iter()
+        .map(|doc| ListRow {
+            title: doc.title.clone(),
+            detail: docs::day_label(doc.visited.date(), today),
+            image: Some(menu_bar_icon::doc_row_image(doc.kind)),
+        })
+        .collect();
+    item.set_rows(
+        mtm,
+        "Recently opened",
+        &rows,
+        "No Google Docs in Firefox's history yet",
+        &["Open Google Drive"],
+        move |index| docs::open(urls.get(index).map_or(docs::DRIVE_URL, String::as_str)),
+    );
 }
 
 /// Keep a popover's window sized to its view: the calendar's list grows and

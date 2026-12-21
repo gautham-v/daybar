@@ -20,6 +20,7 @@ use objc2_foundation::{
 };
 
 use crate::battery::Kind;
+use crate::docs;
 
 /// Glyph box, in points. Matched to the optical size of the system glyphs
 /// (Wi-Fi, globe, battery) rather than to the menu bar's full 22pt height.
@@ -322,9 +323,174 @@ fn draw_device(cg: Option<&CGContext>, kind: Kind, x: f64) {
     }
 }
 
+// ── Slack: a hash with a red dot ─────────────────────────────────────────────
+
+/// The Slack item is a 17pt square: a 14pt hash with room for the dot to
+/// overhang its top-right corner.
+pub const SLACK_SIZE: f64 = 17.0;
+const DOT_DIAMETER: f64 = 6.5;
+
+/// A hash sign with a red dot on its corner, for direct messages and mentions
+/// waiting in Slack. Not a template, because the dot has to stay red; the
+/// hash is drawn in the label colour, which AppKit resolves for the menu bar's
+/// appearance each time the image is drawn.
+pub fn slack_image() -> Retained<NSImage> {
+    let handler = RcBlock::new(move |_dirty: NSRect| -> Bool {
+        let Some(ctx) = NSGraphicsContext::currentContext() else {
+            return Bool::NO;
+        };
+        let cg = ctx.CGContext();
+        let cg = Some(&*cg);
+        CGContext::set_should_antialias(cg, true);
+        CGContext::set_line_width(cg, 1.3);
+        CGContext::set_line_cap(cg, CGLineCap::Round);
+        NSColor::labelColor().set();
+        let line = |x1: f64, y1: f64, x2: f64, y2: f64| {
+            CGContext::begin_path(cg);
+            CGContext::move_to_point(cg, x1, y1);
+            CGContext::add_line_to_point(cg, x2, y2);
+            CGContext::stroke_path(cg);
+        };
+        // Two leaning uprights and two bars, in a 14pt box at the bottom left.
+        line(4.4, 1.2, 5.8, 13.0);
+        line(9.2, 1.2, 10.6, 13.0);
+        line(1.6, 4.8, 12.6, 4.8);
+        line(2.4, 9.4, 13.4, 9.4);
+
+        NSColor::systemRedColor().set();
+        let d = DOT_DIAMETER;
+        CGContext::fill_ellipse_in_rect(
+            cg,
+            NSRect::new(
+                NSPoint::new(SLACK_SIZE - d, SLACK_SIZE - d),
+                NSSize::new(d, d),
+            ),
+        );
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(
+        NSSize::new(SLACK_SIZE, SLACK_SIZE),
+        false,
+        &handler,
+    )
+}
+
+// ── Recent Google Docs: a page ───────────────────────────────────────────────
+
+pub const PAGE_WIDTH: f64 = 13.0;
+pub const PAGE_HEIGHT: f64 = 16.0;
+
+/// A template [`NSImage`] of a page with a folded corner and two lines.
+pub fn docs_image() -> Retained<NSImage> {
+    let handler = RcBlock::new(move |_dirty: NSRect| -> Bool {
+        let Some(ctx) = NSGraphicsContext::currentContext() else {
+            return Bool::NO;
+        };
+        let cg = ctx.CGContext();
+        let cg = Some(&*cg);
+        CGContext::set_should_antialias(cg, true);
+        CGContext::set_line_width(cg, STROKE);
+        CGContext::set_line_cap(cg, CGLineCap::Round);
+        CGContext::set_line_join(cg, CGLineJoin::Round);
+        CGContext::set_gray_stroke_color(cg, 0.0, 1.0);
+
+        let h = STROKE / 2.0;
+        let (left, right) = (h, PAGE_WIDTH - h);
+        let (bottom, top) = (h, PAGE_HEIGHT - h);
+        let fold = 4.2;
+        // The outline, with the top-right corner cut off.
+        CGContext::begin_path(cg);
+        CGContext::move_to_point(cg, left, bottom);
+        CGContext::add_line_to_point(cg, left, top);
+        CGContext::add_line_to_point(cg, right - fold, top);
+        CGContext::add_line_to_point(cg, right, top - fold);
+        CGContext::add_line_to_point(cg, right, bottom);
+        CGContext::close_path(cg);
+        CGContext::stroke_path(cg);
+        // The fold.
+        CGContext::begin_path(cg);
+        CGContext::move_to_point(cg, right - fold, top);
+        CGContext::add_line_to_point(cg, right - fold, top - fold);
+        CGContext::add_line_to_point(cg, right, top - fold);
+        CGContext::stroke_path(cg);
+        // Two lines of text.
+        for y in [7.4, 4.4] {
+            CGContext::begin_path(cg);
+            CGContext::move_to_point(cg, 3.6, y);
+            CGContext::add_line_to_point(cg, PAGE_WIDTH - 3.6, y);
+            CGContext::stroke_path(cg);
+        }
+        Bool::YES
+    });
+    let image = NSImage::imageWithSize_flipped_drawingHandler(
+        NSSize::new(PAGE_WIDTH, PAGE_HEIGHT),
+        false,
+        &handler,
+    );
+    image.setTemplate(true);
+    image
+}
+
+/// The colour Google gives each editor, as sRGB bytes: blue for a document,
+/// green for a sheet, yellow for slides, purple for a form.
+pub fn doc_kind_color(kind: docs::Kind) -> (u8, u8, u8) {
+    match kind {
+        docs::Kind::Document => (0x42, 0x85, 0xf4),
+        docs::Kind::Sheet => (0x0f, 0x9d, 0x58),
+        docs::Kind::Slides => (0xf4, 0xb4, 0x00),
+        docs::Kind::Form => (0x67, 0x3a, 0xb7),
+    }
+}
+
+/// The small page beside a row in the recent-documents menu, filled in the
+/// editor's colour so a sheet can be told from a document at a glance.
+pub fn doc_row_image(kind: docs::Kind) -> Retained<NSImage> {
+    let (r, g, b) = doc_kind_color(kind);
+    let (w, h) = (11.0, 14.0);
+    let handler = RcBlock::new(move |_dirty: NSRect| -> Bool {
+        let Some(ctx) = NSGraphicsContext::currentContext() else {
+            return Bool::NO;
+        };
+        let cg = ctx.CGContext();
+        let cg = Some(&*cg);
+        CGContext::set_should_antialias(cg, true);
+        let channel = |v: u8| f64::from(v) / 255.0;
+        NSColor::colorWithSRGBRed_green_blue_alpha(channel(r), channel(g), channel(b), 1.0).set();
+        rounded_rect(cg, 0.0, 0.0, w, h, 2.2);
+        CGContext::fill_path(cg);
+        // Three white lines of text.
+        CGContext::set_gray_stroke_color(cg, 1.0, 1.0);
+        CGContext::set_line_width(cg, 1.0);
+        CGContext::set_line_cap(cg, CGLineCap::Round);
+        for (y, end) in [(9.6, w - 2.8), (6.9, w - 2.8), (4.2, w - 5.0)] {
+            CGContext::begin_path(cg);
+            CGContext::move_to_point(cg, 2.8, y);
+            CGContext::add_line_to_point(cg, end, y);
+            CGContext::stroke_path(cg);
+        }
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(w, h), false, &handler)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_editor_has_its_own_row_colour() {
+        let kinds = [
+            docs::Kind::Document,
+            docs::Kind::Sheet,
+            docs::Kind::Slides,
+            docs::Kind::Form,
+        ];
+        for (i, a) in kinds.iter().enumerate() {
+            for b in &kinds[i + 1..] {
+                assert_ne!(doc_kind_color(*a), doc_kind_color(*b));
+            }
+        }
+    }
 
     #[test]
     fn low_battery_labels_are_whole_percentages() {

@@ -319,6 +319,80 @@ pub fn is_past(end: NaiveDateTime, now: NaiveDateTime) -> bool {
     end <= now
 }
 
+// ── The menu bar label: the next meeting ─────────────────────────────────────
+
+/// The label switches from the start time to a countdown this close to it.
+pub const COUNTDOWN_WITHIN_MINUTES: i64 = 15;
+/// The longest name the menu bar label carries, in characters. Menu bar space
+/// is shared with every other item, so a long title is cut, not shown whole.
+pub const LABEL_NAME_MAX: usize = 14;
+/// What the label says when nothing else starts today.
+pub const ALL_CLEAR: &str = "All clear";
+
+/// The next event today that has not started yet. All-day events are not
+/// meetings to walk into, and one already under way is not "next".
+pub fn next_up(events: &[Event], now: NaiveDateTime) -> Option<&Event> {
+    events
+        .iter()
+        .filter(|e| !e.all_day && e.start > now && e.start.date() == now.date())
+        .min_by_key(|e| e.start)
+}
+
+/// The text beside the calendar glyph: `"Maya 10:30"`, then `"Maya in 8m"`
+/// for the last quarter of an hour, and `"All clear"` once nothing is left
+/// today. `me` is the user's own name, dropped from titles like
+/// `"Alex / Maya"`.
+pub fn menu_bar_label(events: &[Event], now: NaiveDateTime, me: &str) -> String {
+    let Some(event) = next_up(events, now) else {
+        return ALL_CLEAR.to_string();
+    };
+    let name = truncate(&short_title(&event.title, me), LABEL_NAME_MAX);
+    // Round up: 7 minutes 30 seconds away reads as "in 8m", and the last
+    // minute as "in 1m", never "in 0m".
+    let minutes = ((event.start - now).num_seconds() + 59) / 60;
+    if minutes <= COUNTDOWN_WITHIN_MINUTES {
+        format!("{name} in {minutes}m")
+    } else {
+        format!("{name} {}", short_time(event.start.time()))
+    }
+}
+
+/// A one-to-one named after both people (`"Alex / Maya"`,
+/// `"Maya <> Alex"`) without the user's own name. Any other title is
+/// returned as it is.
+pub fn short_title(title: &str, me: &str) -> String {
+    let title = title.trim();
+    let me = me.trim();
+    let first = me.split_whitespace().next().unwrap_or("");
+    if first.is_empty() {
+        return title.to_string();
+    }
+    for separator in ["<>", "/"] {
+        let parts: Vec<&str> = title.split(separator).map(str::trim).collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let others: Vec<&str> = parts
+            .iter()
+            .copied()
+            .filter(|p| !p.eq_ignore_ascii_case(first) && !p.eq_ignore_ascii_case(me))
+            .collect();
+        if !others.is_empty() && others.len() < parts.len() {
+            return others.join(" / ");
+        }
+    }
+    title.to_string()
+}
+
+/// `text` cut to `max` characters, the last one an ellipsis when it was cut.
+pub fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{}\u{2026}", kept.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,14 +698,14 @@ mod tests {
     fn notes_display_strips_html_and_invite_banners() {
         let e = Event {
             notes: Some(
-                "<b>Booked by</b>\nGautham &amp; co\n\n\n-::~:~::~:~::~:~::~:~::-\n~:~:~:~:~:~:~:~:~:~:~:-\nJoin with Google Meet: https://meet.google.com/foi-zmkn-gpd\n"
+                "<b>Booked by</b>\nAlex &amp; co\n\n\n-::~:~::~:~::~:~::~:~::-\n~:~:~:~:~:~:~:~:~:~:~:-\nJoin with Google Meet: https://meet.google.com/foi-zmkn-gpd\n"
                     .into(),
             ),
             ..Event::default()
         };
         assert_eq!(
             e.notes_display().unwrap(),
-            "Booked by\nGautham & co\n\nJoin with Google Meet: https://meet.google.com/foi-zmkn-gpd"
+            "Booked by\nAlex & co\n\nJoin with Google Meet: https://meet.google.com/foi-zmkn-gpd"
         );
         // The raw notes are untouched, so the join link is still found.
         assert_eq!(
@@ -664,5 +738,102 @@ mod tests {
         };
         assert_eq!(e.attendee_line().as_deref(), Some("Chetan, Priya, you"));
         assert_eq!(Event::default().attendee_line(), None);
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    fn at(hour: u32, minute: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, 21)
+            .unwrap()
+            .and_hms_opt(hour, minute, 0)
+            .unwrap()
+    }
+
+    fn event(title: &str, start: NaiveDateTime, minutes: i64) -> Event {
+        Event {
+            title: title.into(),
+            start,
+            end: start + Duration::minutes(minutes),
+            ..Event::default()
+        }
+    }
+
+    fn monday() -> Vec<Event> {
+        vec![
+            Event {
+                all_day: true,
+                ..event("Home", at(0, 0), 24 * 60)
+            },
+            event("Alex / Sam", at(11, 30), 120),
+            event("Alex / Maya", at(10, 30), 30),
+        ]
+    }
+
+    #[test]
+    fn the_label_is_the_name_and_time_until_the_last_quarter_hour() {
+        assert_eq!(
+            menu_bar_label(&monday(), at(9, 40), "Alex Rivera"),
+            "Maya 10:30"
+        );
+        assert_eq!(menu_bar_label(&monday(), at(10, 14), "Alex"), "Maya 10:30");
+        assert_eq!(menu_bar_label(&monday(), at(10, 15), "Alex"), "Maya in 15m");
+        assert_eq!(menu_bar_label(&monday(), at(10, 22), "Alex"), "Maya in 8m");
+    }
+
+    #[test]
+    fn a_meeting_under_way_gives_way_to_the_one_after_it() {
+        assert_eq!(menu_bar_label(&monday(), at(10, 30), "Alex"), "Sam 11:30");
+        assert_eq!(menu_bar_label(&monday(), at(10, 40), "Alex"), "Sam 11:30");
+    }
+
+    #[test]
+    fn nothing_left_today_is_all_clear() {
+        assert_eq!(menu_bar_label(&monday(), at(14, 15), "Alex"), ALL_CLEAR);
+        assert_eq!(menu_bar_label(&[], at(9, 0), "Alex"), ALL_CLEAR);
+        // An all-day event and tomorrow's first meeting are not "next".
+        let tomorrow = event("Standup", at(9, 0) + Duration::days(1), 15);
+        assert_eq!(
+            menu_bar_label(&[monday()[0].clone(), tomorrow], at(9, 0), "Alex"),
+            ALL_CLEAR
+        );
+    }
+
+    #[test]
+    fn the_countdown_rounds_up_and_never_says_zero() {
+        let soon = [event("Standup", at(9, 0), 15)];
+        let now = at(8, 52) + Duration::seconds(30);
+        assert_eq!(menu_bar_label(&soon, now, ""), "Standup in 8m");
+        let now = at(8, 59) + Duration::seconds(50);
+        assert_eq!(menu_bar_label(&soon, now, ""), "Standup in 1m");
+    }
+
+    #[test]
+    fn the_users_own_name_is_dropped_from_a_one_to_one() {
+        assert_eq!(short_title("Alex / Maya", "Alex Rivera"), "Maya");
+        assert_eq!(short_title("Lee / Alex", "Alex"), "Lee");
+        assert_eq!(short_title("Maya <> alex", "Alex"), "Maya");
+        assert_eq!(short_title("Alex / Kim 1:1", "Alex"), "Kim 1:1");
+        // Titles that do not name the user are left alone.
+        assert_eq!(short_title("Design / QA sync", "Alex"), "Design / QA sync");
+        assert_eq!(short_title("1:1 with Priya", "Alex"), "1:1 with Priya");
+        assert_eq!(short_title("Alex", "Alex"), "Alex");
+        assert_eq!(short_title("Alex / Maya", ""), "Alex / Maya");
+    }
+
+    #[test]
+    fn a_long_name_is_cut_with_an_ellipsis() {
+        assert_eq!(truncate("Standup", LABEL_NAME_MAX), "Standup");
+        assert_eq!(
+            truncate("Design review of everything", 14),
+            "Design review\u{2026}"
+        );
+        let long = [event("Weekly sync / Platform team", at(13, 0), 30)];
+        assert_eq!(
+            menu_bar_label(&long, at(9, 0), "Alex"),
+            "Weekly sync /\u{2026} 1:00"
+        );
     }
 }

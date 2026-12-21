@@ -588,7 +588,7 @@ impl Popover {
             .occlude()
             .top(px(HEADER_HEIGHT - 2.0))
             .right(theme::PAD_X)
-            .w(px(168.))
+            .w(px(196.))
             .p(px(4.))
             .rounded(px(8.))
             .bg(theme.menu_bg)
@@ -604,6 +604,13 @@ impl Popover {
             .child(self.launch_at_login_item(cx))
             .child(div().h(px(1.)).my(px(4.)).bg(theme.separator))
             .child(self.switch_item(
+                "menu-next-meeting",
+                "Next meeting in menu bar",
+                prefs::show_next_meeting(),
+                cx,
+                prefs::set_show_next_meeting,
+            ))
+            .child(self.switch_item(
                 "menu-clocks",
                 "World clocks",
                 prefs::show_clocks(),
@@ -616,6 +623,20 @@ impl Popover {
                 prefs::show_low_battery(),
                 cx,
                 prefs::set_show_low_battery,
+            ))
+            .child(self.switch_item(
+                "menu-slack",
+                "Slack messages waiting",
+                prefs::show_slack(),
+                cx,
+                prefs::set_show_slack,
+            ))
+            .child(self.switch_item(
+                "menu-docs",
+                "Recent Google Docs",
+                prefs::show_docs(),
+                cx,
+                prefs::set_show_docs,
             ))
             .child(div().h(px(1.)).my(px(4.)).bg(theme.separator))
             .child(item("menu-quit", "Quit Daybar", true, cx, |this, cx| {
