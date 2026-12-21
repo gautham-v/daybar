@@ -8,8 +8,8 @@ Your calendar in the macOS menu bar. Rust + [GPUI](https://www.gpui.rs/), siblin
 The menu bar shows today's date in a calendar glyph. Click it for a month grid with a dot on
 every day that has something on it, and the selected day's events, read from Calendar.app, so
 whatever is synced there shows up, Google Calendar included. Click an event to open it in place:
-location, who else is on it, the notes, and a **Join** button when there is a Zoom, Meet, Teams
-or Webex link. No account, no config, no Dock icon.
+location, who else is on it, and a **Join** button when there is a Zoom, Meet, Teams or Webex
+link. No account, no config, no Dock icon.
 
 ## Install
 
@@ -51,8 +51,8 @@ ones the Batteries widget lists.
 Three more switches in the `···` menu.
 
 **Next meeting in menu bar** (on by default) writes the next timed event of today beside the
-date: `Maya 10:30`, then `Maya in 8m` for its last 15 minutes, and `All clear` when nothing
-is left today. Your own name is dropped from titles like `You / Maya`.
+date: `Maya 10:30`, then `Maya in 8m` for its last 15 minutes, and no text once nothing is
+left today. Your own name is dropped from titles like `You / Maya`.
 
 **Slack messages waiting** shows a `#` with a red dot only while Slack has direct messages or
 mentions unread; other channel activity shows nothing. Click it to open Slack. It reads the
@@ -65,6 +65,28 @@ are not in it. A browser opens a link from another app in a new tab even when th
 already open. To avoid that, set
 `defaults write com.gauthamv.daybar DocsTabMarker <word>`: links are then opened as
 `<url>#<word>`, which a browser-side hook can recognise and switch to the open tab.
+
+## Prep and meeting notes
+
+If you keep meeting notes as Markdown files, point Daybar at the folder:
+
+```sh
+defaults write com.gauthamv.daybar NotesFolder ~/notes/meetings
+```
+
+An expanded event then gets a **Prep** button for the note written before the meeting, and
+once the meeting has started a **Notes** button for the one written after it. A note in an
+Obsidian vault opens in Obsidian; any other opens in your Markdown app.
+
+A note belongs to a day when its file name starts with the date (`2026-12-21-maya-prep.md`) or
+its front matter has `date: 2026-12-21`. It is a prep note when the front matter says
+`type: prep` or the name ends in `prep`, and a meeting note otherwise. On a day with several
+notes, the one that shares the most with the event wins: a time in its first heading, words of
+its file name in the event's title, names on a `with:` line among the title and attendees. An
+event that matches nothing gets no button.
+
+The `with:` lines also give names to attendees the calendar only knows by address:
+`mkhan@example.com` is shown as `Maya Khan` once a note says `with: Maya Khan`.
 
 ## Keys
 

@@ -26,6 +26,7 @@ use daybar::clocks::Cities;
 use daybar::docs::{self, Doc};
 use daybar::menu_bar_icon;
 use daybar::model;
+use daybar::notes::Library;
 use daybar::prefs;
 use daybar::slack::{self, Badge};
 use daybar::status_item::{
@@ -98,6 +99,7 @@ fn main() {
                 Popover::with_system_clock(Box::new(move |date| store.events_on(date)), cx)
                     .with_access(Box::new(move || access.access_state()))
                     .with_bounds(Box::new(move || bounds.window()))
+                    .with_notes(Library::new(prefs::notes_folder()), prefs::user_name())
             })
         };
         let window: WindowSlot<Popover> = Rc::new(RefCell::new(None));

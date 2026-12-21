@@ -16,6 +16,7 @@ use gpui::{
 use crate::calendar::AccessState;
 use crate::launch_at_login;
 use crate::model::{self, Event};
+use crate::notes::{self, Library};
 use crate::prefs;
 use crate::ui::icons;
 use crate::ui::theme::Theme;
@@ -108,6 +109,10 @@ pub struct Popover {
     now: Clock,
     access: AccessProbe,
     bounds: Option<WindowProbe>,
+    /// The folder of meeting notes behind the Prep and Notes buttons.
+    notes: std::sync::Arc<Library>,
+    /// The user's own name, which no note is matched on.
+    me: String,
 }
 
 impl Popover {
@@ -128,6 +133,8 @@ impl Popover {
             now,
             access: Box::new(|| AccessState::Granted),
             bounds: None,
+            notes: Library::new(None),
+            me: String::new(),
         }
     }
 
@@ -141,6 +148,23 @@ impl Popover {
     pub fn with_bounds(mut self, bounds: WindowProbe) -> Self {
         self.bounds = bounds.into();
         self
+    }
+
+    /// Look in `notes` for each event's prep and meeting note. `me` is the
+    /// user's own name.
+    pub fn with_notes(mut self, notes: std::sync::Arc<Library>, me: String) -> Self {
+        self.notes = notes;
+        self.me = me;
+        self
+    }
+
+    /// The notes found at the last read of the folder.
+    pub(crate) fn notes(&self) -> std::sync::Arc<notes::Index> {
+        self.notes.index()
+    }
+
+    pub(crate) fn me(&self) -> &str {
+        &self.me
     }
 
     /// The source's current permission state.

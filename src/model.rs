@@ -15,7 +15,8 @@ pub struct Event {
     /// The owning calendar's colour, as sRGB bytes. `None` when the source has
     /// no colour or one we cannot convert.
     pub calendar_color: Option<(u8, u8, u8)>,
-    /// Free-text notes / description, trimmed; `None` when empty.
+    /// Free-text notes / description, trimmed; `None` when empty. Not shown,
+    /// but scanned for a meeting link.
     pub notes: Option<String>,
     /// The event's own URL, if it has one.
     pub url: Option<String>,
@@ -78,63 +79,6 @@ impl Event {
             Some(self.attendees.join(", "))
         }
     }
-
-    /// Notes cleaned up for display: real calendar invites arrive as HTML with
-    /// Google's `~:~:~` separator banners in them. The raw text is kept on the
-    /// event because [`Event::join_url`] scans it for meeting links.
-    pub fn notes_display(&self) -> Option<String> {
-        let cleaned = clean_notes(self.notes.as_deref()?);
-        (!cleaned.is_empty()).then_some(cleaned)
-    }
-}
-
-/// Strip HTML tags and entities, drop invite separator banners, and collapse
-/// runs of blank lines.
-fn clean_notes(raw: &str) -> String {
-    let mut text = String::with_capacity(raw.len());
-    let mut in_tag = false;
-    for ch in raw.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            c if !in_tag => text.push(c),
-            _ => {}
-        }
-    }
-    for (from, to) in [
-        ("&nbsp;", " "),
-        ("&amp;", "&"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-    ] {
-        text = text.replace(from, to);
-    }
-
-    let mut out: Vec<&str> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim_end();
-        // Google's "-::~:~::~:~..." banner, and any line of pure punctuation.
-        let is_banner = line.len() > 8
-            && line
-                .chars()
-                .all(|c| matches!(c, '~' | ':' | '-' | '_' | '=' | '*' | '·'));
-        if is_banner {
-            continue;
-        }
-        if line.trim().is_empty() && out.last().is_some_and(|l| l.trim().is_empty()) {
-            continue;
-        }
-        out.push(line);
-    }
-    while out.first().is_some_and(|l| l.trim().is_empty()) {
-        out.remove(0);
-    }
-    while out.last().is_some_and(|l| l.trim().is_empty()) {
-        out.pop();
-    }
-    out.join("\n")
 }
 
 /// Order attendee names for display: everyone else alphabetically (case
@@ -326,8 +270,6 @@ pub const COUNTDOWN_WITHIN_MINUTES: i64 = 15;
 /// The longest name the menu bar label carries, in characters. Menu bar space
 /// is shared with every other item, so a long title is cut, not shown whole.
 pub const LABEL_NAME_MAX: usize = 14;
-/// What the label says when nothing else starts today.
-pub const ALL_CLEAR: &str = "All clear";
 
 /// The next event today that has not started yet. All-day events are not
 /// meetings to walk into, and one already under way is not "next".
@@ -339,12 +281,12 @@ pub fn next_up(events: &[Event], now: NaiveDateTime) -> Option<&Event> {
 }
 
 /// The text beside the calendar glyph: `"Maya 10:30"`, then `"Maya in 8m"`
-/// for the last quarter of an hour, and `"All clear"` once nothing is left
-/// today. `me` is the user's own name, dropped from titles like
-/// `"Alex / Maya"`.
+/// for the last quarter of an hour, and nothing once no meeting is left
+/// today: an empty label leaves the glyph on its own. `me` is the user's own
+/// name, dropped from titles like `"Alex / Maya"`.
 pub fn menu_bar_label(events: &[Event], now: NaiveDateTime, me: &str) -> String {
     let Some(event) = next_up(events, now) else {
-        return ALL_CLEAR.to_string();
+        return String::new();
     };
     let name = truncate(&short_title(&event.title, me), LABEL_NAME_MAX);
     // Round up: 7 minutes 30 seconds away reads as "in 8m", and the last
@@ -695,35 +637,6 @@ mod tests {
     }
 
     #[test]
-    fn notes_display_strips_html_and_invite_banners() {
-        let e = Event {
-            notes: Some(
-                "<b>Booked by</b>\nAlex &amp; co\n\n\n-::~:~::~:~::~:~::~:~::-\n~:~:~:~:~:~:~:~:~:~:~:-\nJoin with Google Meet: https://meet.google.com/foi-zmkn-gpd\n"
-                    .into(),
-            ),
-            ..Event::default()
-        };
-        assert_eq!(
-            e.notes_display().unwrap(),
-            "Booked by\nAlex & co\n\nJoin with Google Meet: https://meet.google.com/foi-zmkn-gpd"
-        );
-        // The raw notes are untouched, so the join link is still found.
-        assert_eq!(
-            e.join_url().as_deref(),
-            Some("https://meet.google.com/foi-zmkn-gpd")
-        );
-    }
-
-    #[test]
-    fn notes_display_is_none_when_nothing_survives() {
-        let e = Event {
-            notes: Some("<div></div>\n-::~:~::~:~::~:~::-\n".into()),
-            ..Event::default()
-        };
-        assert_eq!(e.notes_display(), None);
-    }
-
-    #[test]
     fn attendees_sort_alphabetically_with_you_last() {
         let mut names = vec!["you".to_string(), "priya".to_string(), "Chetan".to_string()];
         sort_attendees(&mut names);
@@ -790,14 +703,14 @@ mod label_tests {
     }
 
     #[test]
-    fn nothing_left_today_is_all_clear() {
-        assert_eq!(menu_bar_label(&monday(), at(14, 15), "Alex"), ALL_CLEAR);
-        assert_eq!(menu_bar_label(&[], at(9, 0), "Alex"), ALL_CLEAR);
+    fn nothing_left_today_is_no_text() {
+        assert_eq!(menu_bar_label(&monday(), at(14, 15), "Alex"), "");
+        assert_eq!(menu_bar_label(&[], at(9, 0), "Alex"), "");
         // An all-day event and tomorrow's first meeting are not "next".
         let tomorrow = event("Standup", at(9, 0) + Duration::days(1), 15);
         assert_eq!(
             menu_bar_label(&[monday()[0].clone(), tomorrow], at(9, 0), "Alex"),
-            ALL_CLEAR
+            ""
         );
     }
 

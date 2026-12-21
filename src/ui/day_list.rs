@@ -2,9 +2,11 @@
 //!
 //! Each event is a row: a 3px calendar-colored bar, the title, a `HH:MM – HH:MM`
 //! line, and a disclosure chevron. Clicking a row (or pressing Enter/Space on a
-//! keyboard-focused one) expands it in place with location, attendees, notes and
-//! the Join / Open in Google Calendar buttons. Only one row is open at a time.
+//! keyboard-focused one) expands it in place with location, attendees and the
+//! Join / Prep or Notes / Google Calendar buttons. Only one row is open at a time.
 //! Past events dim; the next upcoming event today gets a "· in 20 min" tail.
+
+use std::path::PathBuf;
 
 use chrono::NaiveDateTime;
 use gpui::prelude::FluentBuilder;
@@ -15,6 +17,7 @@ use gpui::{
 
 use crate::calendar::AccessState;
 use crate::model::{self, Event};
+use crate::notes::{self, Kind};
 
 use crate::ui::icons;
 use crate::ui::popover::{Popover, LIST_PAD_BOTTOM, LIST_PAD_TOP};
@@ -33,12 +36,7 @@ const DETAIL_PAD_TOP: f32 = 2.0;
 const DETAIL_PAD_BOTTOM: f32 = 10.0;
 const DETAIL_GAP: f32 = 8.0;
 const DETAIL_LINE: f32 = 17.0;
-const NOTES_LINE: f32 = 17.0;
 const BUTTON_ROW: f32 = 4.0 * 2.0 + DETAIL_LINE + 2.0;
-/// Notes are clamped to this many lines.
-const NOTES_MAX_LINES: usize = 6;
-/// Roughly how many characters of `TEXT_SMALL` fit across the detail column.
-const NOTES_CHARS_PER_LINE: usize = 40;
 
 const EMPTY_LINE: f32 = 16.0;
 const EMPTY_BLOCK: f32 = 24.0 + EMPTY_LINE + 24.0;
@@ -50,52 +48,6 @@ pub fn empty_notice(access: AccessState) -> &'static str {
     access.message().unwrap_or("nothing scheduled")
 }
 
-/// Wrap a notes body to [`NOTES_CHARS_PER_LINE`] and clamp it to
-/// [`NOTES_MAX_LINES`] visual lines, so the drawn text and the height we
-/// reserve for it agree.
-fn wrapped_notes(notes: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in notes.lines() {
-        if line.trim().is_empty() {
-            out.push(String::new());
-        }
-        let mut rest = line.trim_end();
-        while !rest.is_empty() {
-            let take = rest
-                .char_indices()
-                .nth(NOTES_CHARS_PER_LINE)
-                .map(|(i, _)| i)
-                .unwrap_or(rest.len());
-            // Prefer breaking on a space inside the window.
-            let cut = if take == rest.len() {
-                take
-            } else {
-                rest[..take].rfind(' ').map(|i| i + 1).unwrap_or(take)
-            };
-            out.push(rest[..cut].trim_end().to_string());
-            rest = rest[cut..].trim_start();
-        }
-        if out.len() > NOTES_MAX_LINES {
-            break;
-        }
-    }
-    out.truncate(NOTES_MAX_LINES);
-    if out.is_empty() {
-        out.push(String::new());
-    }
-    out
-}
-
-/// How many lines the notes block will take once clamped.
-fn notes_lines(notes: &str) -> usize {
-    wrapped_notes(notes).len()
-}
-
-/// The notes text actually drawn: wrapped and clamped to [`NOTES_MAX_LINES`].
-fn clamped_notes(notes: &str) -> String {
-    wrapped_notes(notes).join("\n")
-}
-
 /// Extra height an expanded row adds under its collapsed self.
 pub(crate) fn detail_height(event: &Event) -> f32 {
     let mut blocks: Vec<f32> = Vec::new();
@@ -104,9 +56,6 @@ pub(crate) fn detail_height(event: &Event) -> f32 {
     }
     if event.attendee_line().is_some() {
         blocks.push(DETAIL_LINE);
-    }
-    if let Some(notes) = event.notes_display() {
-        blocks.push(notes_lines(&notes) as f32 * NOTES_LINE);
     }
     blocks.push(BUTTON_ROW);
 
@@ -203,6 +152,8 @@ pub fn render(state: &Popover, cx: &mut Context<Popover>) -> impl IntoElement {
     let expanded = state.expanded().map(str::to_string);
     let focused = state.focused_row();
     let next = next_up(&events, now, is_today);
+    let index = state.notes();
+    let me = state.me().to_string();
 
     div()
         .flex()
@@ -248,7 +199,13 @@ pub fn render(state: &Popover, cx: &mut Context<Popover>) -> impl IntoElement {
                     past,
                     is_open,
                 ))
-                .when(is_open, |el| el.child(details(&event, &theme, cx)))
+                .when(is_open, |el| {
+                    let attendees = index.attendee_line(&event);
+                    let note = index
+                        .note_for(&event, now, &me)
+                        .map(|n| (n.kind, n.path.clone()));
+                    el.child(details(&event, &theme, attendees, note, cx))
+                })
         }))
 }
 
@@ -322,8 +279,15 @@ fn row_header(
         )
 }
 
-/// The disclosed half: location, attendees, notes, buttons.
-fn details(event: &Event, theme: &Theme, cx: &mut Context<Popover>) -> impl IntoElement {
+/// The disclosed half: location, attendees, buttons. The invite's own text
+/// is left out: it is mostly dial-in boilerplate, and Join covers the link.
+fn details(
+    event: &Event,
+    theme: &Theme,
+    attendees: Option<String>,
+    note: Option<(Kind, PathBuf)>,
+    cx: &mut Context<Popover>,
+) -> impl IntoElement {
     let detail_row = |icon: &'static str, text: String| {
         div()
             .flex()
@@ -362,14 +326,7 @@ fn details(event: &Event, theme: &Theme, cx: &mut Context<Popover>) -> impl Into
         .pl(px(21.))
         .pr(px(8.))
         .children(event.location.clone().map(|l| detail_row(icons::PIN, l)))
-        .children(event.attendee_line().map(|a| detail_row(icons::PEOPLE, a)))
-        .children(event.notes_display().map(|notes| {
-            div()
-                .text_size(theme::TEXT_SMALL)
-                .line_height(px(NOTES_LINE))
-                .text_color(theme.secondary)
-                .child(clamped_notes(&notes))
-        }))
+        .children(attendees.map(|a| detail_row(icons::PEOPLE, a)))
         .child(
             div()
                 .flex()
@@ -393,6 +350,28 @@ fn details(event: &Event, theme: &Theme, cx: &mut Context<Popover>) -> impl Into
                             cx.open_url(&url);
                         }))
                         .child("Join")
+                }))
+                // The note for this meeting: what was written before it, or
+                // once it has started, what was written after.
+                .children(note.map(|(kind, path)| {
+                    div()
+                        .id("open-note")
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .bg(theme.button_bg)
+                        .text_size(theme::TEXT_SMALL)
+                        .line_height(px(DETAIL_LINE))
+                        .text_color(theme.text)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            notes::open(&path);
+                        }))
+                        .child(match kind {
+                            Kind::Prep => "Prep",
+                            Kind::Meeting => "Notes",
+                        })
                 }))
                 // A bare EKEvent.URL is a doc/ticket, not a meeting: offer it
                 // as a plain "Open link" rather than a blue Join.
@@ -428,7 +407,9 @@ fn details(event: &Event, theme: &Theme, cx: &mut Context<Popover>) -> impl Into
                             cx.stop_propagation();
                             cx.open_url(&day_url);
                         }))
-                        .child("Open in Google Calendar"),
+                        // Short enough that Join, a note button and this fit
+                        // on one row of the 300pt popover.
+                        .child("Google Calendar"),
                 ),
         )
 }
@@ -495,8 +476,11 @@ mod tests {
         let mut rich = ev(9, false);
         rich.location = Some("Zoom".into());
         rich.attendees = vec!["Priya".into(), "you".into()];
-        rich.notes = Some("a\nb\nc".into());
         assert!(detail_height(&rich) > detail_height(&bare));
+        // The invite's own text is not drawn, so it adds nothing.
+        let mut wordy = rich.clone();
+        wordy.notes = Some("a\nb\nc".into());
+        assert_eq!(detail_height(&wordy), detail_height(&rich));
     }
 
     #[test]
@@ -507,37 +491,6 @@ mod tests {
             content_height(&[], AccessState::Denied, None)
                 > content_height(&[], AccessState::Granted, None)
         );
-    }
-
-    #[test]
-    fn long_notes_lines_wrap_and_the_reserved_height_matches() {
-        let long = "x".repeat(NOTES_CHARS_PER_LINE * 4);
-        let drawn = clamped_notes(&long);
-        assert_eq!(drawn.lines().count(), 4);
-        assert_eq!(notes_lines(&long), drawn.lines().count());
-        // A single source line that wraps past the clamp is cut, not overflowed.
-        let very_long = "y".repeat(NOTES_CHARS_PER_LINE * 20);
-        assert_eq!(clamped_notes(&very_long).lines().count(), NOTES_MAX_LINES);
-    }
-
-    #[test]
-    fn wrapping_breaks_on_spaces() {
-        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
-        for line in clamped_notes(text).lines() {
-            assert!(line.len() <= NOTES_CHARS_PER_LINE, "{line:?}");
-            assert!(!line.starts_with(' '));
-        }
-    }
-
-    #[test]
-    fn notes_are_clamped_to_six_lines() {
-        let many = (1..=12)
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(notes_lines(&many), NOTES_MAX_LINES);
-        assert_eq!(clamped_notes(&many).lines().count(), NOTES_MAX_LINES);
-        assert_eq!(notes_lines("one line"), 1);
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod docs;
 pub mod launch_at_login;
 pub mod menu_bar_icon;
 pub mod model;
+pub mod notes;
 pub mod prefs;
 pub mod slack;
 pub mod status_item;

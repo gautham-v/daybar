@@ -16,6 +16,7 @@ const SHOW_NEXT_MEETING: &str = "ShowNextMeeting";
 const SHOW_SLACK: &str = "ShowSlackUnread";
 const SHOW_DOCS: &str = "ShowRecentDocs";
 const DOCS_TAB_MARKER: &str = "DocsTabMarker";
+const NOTES_FOLDER: &str = "NotesFolder";
 const CLOCKS_HOME: &str = "ClocksHome";
 const CLOCKS_CITIES: &str = "ClocksCities";
 
@@ -99,6 +100,28 @@ pub fn docs_tab_marker() -> Option<String> {
 /// titles like "Ada / Grace".
 pub fn user_name() -> String {
     objc2_foundation::NSFullUserName().to_string()
+}
+
+/// The folder of meeting notes, for the Prep and Notes buttons on an event.
+/// Not in the menu; set it with
+/// `defaults write com.gauthamv.daybar NotesFolder <folder>`. A leading `~`
+/// is the home folder. `DAYBAR_NOTES_FOLDER` in the environment wins, for
+/// previews that run outside the bundle.
+pub fn notes_folder() -> Option<std::path::PathBuf> {
+    let text = std::env::var("DAYBAR_NOTES_FOLDER").ok().or_else(|| {
+        NSUserDefaults::standardUserDefaults()
+            .stringForKey(&NSString::from_str(NOTES_FOLDER))
+            .map(|s| s.to_string())
+    })?;
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let path = match text.strip_prefix("~/") {
+        Some(rest) => std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        None => std::path::PathBuf::from(text),
+    };
+    Some(path)
 }
 
 /// The saved world-clock list, with home in the Mac's current zone.
