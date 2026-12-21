@@ -131,8 +131,9 @@ fn draw_number(label: &str) {
 
 // ── World clocks: a globe ────────────────────────────────────────────────────
 
-/// The globe is a 16pt square, the optical size of the system's own globe.
-pub const GLOBE_SIZE: f64 = 16.0;
+/// The globe is a 14pt square. A circle fills its whole box, so at 16pt it
+/// stood taller than the calendar box (15pt) and every other item beside it.
+pub const GLOBE_SIZE: f64 = 14.0;
 
 /// A template [`NSImage`] of a globe: a circle, one meridian and the equator.
 pub fn globe_image() -> Retained<NSImage> {
