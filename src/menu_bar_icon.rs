@@ -380,7 +380,9 @@ pub fn slack_image() -> Retained<NSImage> {
 pub const PAGE_WIDTH: f64 = 13.0;
 pub const PAGE_HEIGHT: f64 = 16.0;
 
-/// A template [`NSImage`] of a page with a folded corner and two lines.
+/// A template [`NSImage`] of a page: filled, with round corners, the top
+/// right corner folded over, and two lines of text cut out of it, the second
+/// shorter. The shape of the Google Docs icon, without its colour.
 pub fn docs_image() -> Retained<NSImage> {
     let handler = RcBlock::new(move |_dirty: NSRect| -> Bool {
         let Some(ctx) = NSGraphicsContext::currentContext() else {
@@ -389,37 +391,46 @@ pub fn docs_image() -> Retained<NSImage> {
         let cg = ctx.CGContext();
         let cg = Some(&*cg);
         CGContext::set_should_antialias(cg, true);
-        CGContext::set_line_width(cg, STROKE);
-        CGContext::set_line_cap(cg, CGLineCap::Round);
-        CGContext::set_line_join(cg, CGLineJoin::Round);
-        CGContext::set_gray_stroke_color(cg, 0.0, 1.0);
+        CGContext::set_gray_fill_color(cg, 0.0, 1.0);
 
-        let h = STROKE / 2.0;
-        let (left, right) = (h, PAGE_WIDTH - h);
-        let (bottom, top) = (h, PAGE_HEIGHT - h);
-        let fold = 4.2;
-        // The outline, with the top-right corner cut off.
+        let (w, h) = (PAGE_WIDTH, PAGE_HEIGHT);
+        let corner = 2.4;
+        let fold = 4.4;
+        // Half the gap between the page and its folded corner.
+        let seam = 0.45;
+
+        // The page, with a square notch where the corner folds over. The
+        // lines are subpaths of the same shape and the fill is even-odd, so
+        // they come out as holes. (Clearing them afterwards would also clear
+        // whatever the image is drawn onto.)
         CGContext::begin_path(cg);
-        CGContext::move_to_point(cg, left, bottom);
-        CGContext::add_line_to_point(cg, left, top);
-        CGContext::add_line_to_point(cg, right - fold, top);
-        CGContext::add_line_to_point(cg, right, top - fold);
-        CGContext::add_line_to_point(cg, right, bottom);
+        CGContext::move_to_point(cg, corner, 0.0);
+        CGContext::add_arc_to_point(cg, 0.0, 0.0, 0.0, h, corner);
+        CGContext::add_arc_to_point(cg, 0.0, h, w, h, corner);
+        CGContext::add_line_to_point(cg, w - fold - seam, h);
+        CGContext::add_line_to_point(cg, w - fold - seam, h - fold - seam);
+        CGContext::add_line_to_point(cg, w, h - fold - seam);
+        CGContext::add_arc_to_point(cg, w, 0.0, 0.0, 0.0, corner);
         CGContext::close_path(cg);
-        CGContext::stroke_path(cg);
-        // The fold.
-        CGContext::begin_path(cg);
-        CGContext::move_to_point(cg, right - fold, top);
-        CGContext::add_line_to_point(cg, right - fold, top - fold);
-        CGContext::add_line_to_point(cg, right, top - fold);
-        CGContext::stroke_path(cg);
-        // Two lines of text.
-        for y in [7.4, 4.4] {
-            CGContext::begin_path(cg);
-            CGContext::move_to_point(cg, 3.6, y);
-            CGContext::add_line_to_point(cg, PAGE_WIDTH - 3.6, y);
-            CGContext::stroke_path(cg);
+        let half = 0.75;
+        for (y, right) in [(7.6, w - 2.65), (4.5, w - 5.05)] {
+            let (left, bottom, top) = (2.65, y - half, y + half);
+            CGContext::move_to_point(cg, left + half, bottom);
+            CGContext::add_arc_to_point(cg, right, bottom, right, top, half);
+            CGContext::add_arc_to_point(cg, right, top, left, top, half);
+            CGContext::add_arc_to_point(cg, left, top, left, bottom, half);
+            CGContext::add_arc_to_point(cg, left, bottom, right, bottom, half);
+            CGContext::close_path(cg);
         }
+        CGContext::eo_fill_path(cg);
+
+        // The folded corner: a triangle inside the notch.
+        CGContext::begin_path(cg);
+        CGContext::move_to_point(cg, w - fold + seam, h - fold + seam);
+        CGContext::add_line_to_point(cg, w - fold + seam, h - seam);
+        CGContext::add_line_to_point(cg, w - seam, h - fold + seam);
+        CGContext::close_path(cg);
+        CGContext::fill_path(cg);
         Bool::YES
     });
     let image = NSImage::imageWithSize_flipped_drawingHandler(
