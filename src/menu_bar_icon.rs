@@ -21,6 +21,7 @@ use objc2_foundation::{
 
 use crate::battery::Kind;
 use crate::docs;
+use crate::slack::Mark;
 
 /// Glyph box, in points. Matched to the optical size of the system glyphs
 /// (Wi-Fi, globe, battery) rather than to the menu bar's full 22pt height.
@@ -330,11 +331,12 @@ fn draw_device(cg: Option<&CGContext>, kind: Kind, x: f64) {
 pub const SLACK_SIZE: f64 = 17.0;
 const DOT_DIAMETER: f64 = 6.5;
 
-/// A hash sign with a red dot on its corner, for direct messages and mentions
-/// waiting in Slack. Not a template, because the dot has to stay red; the
-/// hash is drawn in the label colour, which AppKit resolves for the menu bar's
-/// appearance each time the image is drawn.
-pub fn slack_image() -> Retained<NSImage> {
+/// A hash sign with a mark on its corner, for direct messages and mentions
+/// waiting in Slack: a red dot, a ring while a reply is being drafted, a
+/// pencil once drafts are ready. Not a template, because the mark has to keep
+/// its colour; the hash is drawn in the label colour, which AppKit resolves
+/// for the menu bar's appearance each time the image is drawn.
+pub fn slack_image(mark: Mark) -> Retained<NSImage> {
     let handler = RcBlock::new(move |_dirty: NSRect| -> Bool {
         let Some(ctx) = NSGraphicsContext::currentContext() else {
             return Bool::NO;
@@ -357,15 +359,47 @@ pub fn slack_image() -> Retained<NSImage> {
         line(1.6, 4.8, 12.6, 4.8);
         line(2.4, 9.4, 13.4, 9.4);
 
-        NSColor::systemRedColor().set();
         let d = DOT_DIAMETER;
-        CGContext::fill_ellipse_in_rect(
-            cg,
-            NSRect::new(
-                NSPoint::new(SLACK_SIZE - d, SLACK_SIZE - d),
-                NSSize::new(d, d),
-            ),
-        );
+        let corner = SLACK_SIZE - d;
+        match mark {
+            Mark::Dot => {
+                NSColor::systemRedColor().set();
+                CGContext::fill_ellipse_in_rect(
+                    cg,
+                    NSRect::new(NSPoint::new(corner, corner), NSSize::new(d, d)),
+                );
+            }
+            Mark::Working => {
+                // The same dot, hollow: something is being written.
+                let stroke = 1.4;
+                NSColor::systemRedColor().set();
+                CGContext::set_line_width(cg, stroke);
+                CGContext::stroke_ellipse_in_rect(
+                    cg,
+                    NSRect::new(
+                        NSPoint::new(corner + stroke / 2.0, corner + stroke / 2.0),
+                        NSSize::new(d - stroke, d - stroke),
+                    ),
+                );
+            }
+            Mark::Ready => {
+                // A pencil, point down and to the left, a little larger than
+                // the dot so its shape survives at this size.
+                let s = 0.85;
+                let origin = SLACK_SIZE - 10.0 * s;
+                let at = |x: f64, y: f64| (origin + x * s, origin + y * s);
+                NSColor::systemBlueColor().set();
+                CGContext::begin_path(cg);
+                let (x, y) = at(1.2, 1.2);
+                CGContext::move_to_point(cg, x, y);
+                for (px, py) in [(1.9, 3.8), (6.6, 8.5), (8.5, 6.6), (3.8, 1.9)] {
+                    let (x, y) = at(px, py);
+                    CGContext::add_line_to_point(cg, x, y);
+                }
+                CGContext::close_path(cg);
+                CGContext::fill_path(cg);
+            }
+        }
         Bool::YES
     });
     NSImage::imageWithSize_flipped_drawingHandler(

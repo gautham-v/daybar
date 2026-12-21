@@ -16,6 +16,7 @@ const SHOW_NEXT_MEETING: &str = "ShowNextMeeting";
 const SHOW_SLACK: &str = "ShowSlackUnread";
 const SHOW_DOCS: &str = "ShowRecentDocs";
 const DOCS_TAB_MARKER: &str = "DocsTabMarker";
+const SLACK_COMMAND: &str = "SlackCommand";
 const NOTES_FOLDER: &str = "NotesFolder";
 const CLOCKS_HOME: &str = "ClocksHome";
 const CLOCKS_CITIES: &str = "ClocksCities";
@@ -82,6 +83,32 @@ pub fn show_docs() -> bool {
 
 pub fn set_show_docs(on: bool) {
     set_flag(SHOW_DOCS, on);
+}
+
+/// The command that says who is waiting in Slack and drafts replies (see
+/// the `slack` module for what it is run with and must print): a program and
+/// its fixed arguments, split on spaces, with a leading `~/` meaning the
+/// home folder. Unset, a click on the Slack item just opens Slack. There is
+/// no switch for it in the menu:
+/// `defaults write com.gauthamv.daybar SlackCommand "<program> <arguments>"`.
+pub fn slack_command() -> Option<Vec<String>> {
+    let raw = NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str(SLACK_COMMAND))?
+        .to_string();
+    split_command(&raw, std::env::var("HOME").ok().as_deref())
+}
+
+/// Split a command line on white space, expanding `~/` at the start of a
+/// word against `home`. `None` when there is nothing in it.
+pub fn split_command(raw: &str, home: Option<&str>) -> Option<Vec<String>> {
+    let words: Vec<String> = raw
+        .split_whitespace()
+        .map(|word| match (word.strip_prefix("~/"), home) {
+            (Some(rest), Some(home)) => format!("{}/{rest}", home.trim_end_matches('/')),
+            _ => word.to_string(),
+        })
+        .collect();
+    (!words.is_empty()).then_some(words)
 }
 
 /// A fragment to put on a document's address when opening it, for a browser
@@ -151,5 +178,34 @@ pub fn save_cities(cities: &Cities) {
     unsafe {
         defaults.setObject_forKey(Some(&home), &NSString::from_str(CLOCKS_HOME));
         defaults.setObject_forKey(Some(&lines), &NSString::from_str(CLOCKS_CITIES));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_is_split_on_spaces_and_its_home_folder_filled_in() {
+        assert_eq!(
+            split_command("~/bin/helper  slack", Some("/Users/ada")),
+            Some(vec![
+                "/Users/ada/bin/helper".to_string(),
+                "slack".to_string()
+            ])
+        );
+        // Only a leading "~/" is the home folder.
+        assert_eq!(
+            split_command("/usr/local/bin/helper a~/b", Some("/Users/ada")),
+            Some(vec![
+                "/usr/local/bin/helper".to_string(),
+                "a~/b".to_string()
+            ])
+        );
+        assert_eq!(
+            split_command("~/helper", None),
+            Some(vec!["~/helper".to_string()])
+        );
+        assert_eq!(split_command("   ", Some("/Users/ada")), None);
     }
 }

@@ -293,6 +293,8 @@ pub struct ActionItem {
     item: Retained<NSStatusItem>,
     // Held so the target outlives the button's unretained `target` pointer.
     _target: Retained<ActionTarget>,
+    // The menu and its target, while the item has one.
+    menu: std::cell::RefCell<Option<(Retained<NSMenu>, Retained<ActionTarget>)>>,
 }
 
 impl ActionItem {
@@ -314,6 +316,7 @@ impl ActionItem {
         Self {
             item,
             _target: target,
+            menu: std::cell::RefCell::new(None),
         }
     }
 
@@ -330,6 +333,39 @@ impl ActionItem {
     pub fn hide(&self) {
         self.item.setVisible(false);
     }
+
+    /// Give the item a menu, which a click then opens instead of running the
+    /// item's own action. Laid out as [`ListItem::set_rows`] describes.
+    pub fn set_menu(
+        &self,
+        mtm: MainThreadMarker,
+        heading: &str,
+        rows: &[ListRow],
+        empty: &str,
+        extra: &[&str],
+        on_pick: impl Fn(usize) + 'static,
+    ) {
+        let target = ActionTarget::new(move |tag| on_pick(tag.max(0) as usize));
+        // Refill the menu the item already has, so one that is open changes
+        // under the pointer instead of going stale.
+        let menu = match self.menu.borrow_mut().take() {
+            Some((menu, _)) => {
+                menu.removeAllItems();
+                menu
+            }
+            None => NSMenu::new(mtm),
+        };
+        fill_list_menu(mtm, &menu, heading, rows, empty, extra, &target);
+        self.item.setMenu(Some(&menu));
+        *self.menu.borrow_mut() = Some((menu, target));
+    }
+
+    /// Take the menu away again, so a click runs the item's own action.
+    pub fn clear_menu(&self) {
+        if self.menu.borrow_mut().take().is_some() {
+            self.item.setMenu(None);
+        }
+    }
 }
 
 /// One clickable row of a [`ListItem`]'s menu.
@@ -337,6 +373,8 @@ pub struct ListRow {
     pub title: String,
     /// Shown at the right edge in the secondary colour; may be empty.
     pub detail: String,
+    /// A second, smaller line under the title; may be empty.
+    pub subtitle: String,
     pub image: Option<Retained<NSImage>>,
 }
 
@@ -387,47 +425,63 @@ impl ListItem {
     ) {
         let target = ActionTarget::new(move |tag| on_pick(tag.max(0) as usize));
         let menu = NSMenu::new(mtm);
-        let plain = |title: &str| unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                mtm.alloc(),
-                &NSString::from_str(title),
-                None,
-                &NSString::from_str(""),
-            )
-        };
-        let wire = |entry: &NSMenuItem, index: usize| unsafe {
-            entry.setTarget(Some(&*target));
-            entry.setAction(Some(sel!(daybarAction:)));
-            entry.setTag(index as isize);
-        };
-
-        menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
-            &NSString::from_str(heading),
-            mtm,
-        ));
-        if rows.is_empty() {
-            // No action, so AppKit draws it disabled: a readout, not a row.
-            menu.addItem(&plain(empty));
-        }
-        for (index, row) in rows.iter().enumerate() {
-            let entry = plain(&row.title);
-            entry.setAttributedTitle(Some(&row_title(&row.title, &row.detail)));
-            entry.setImage(row.image.as_deref());
-            wire(&entry, index);
-            menu.addItem(&entry);
-        }
-        if !extra.is_empty() {
-            menu.addItem(&NSMenuItem::separatorItem(mtm));
-        }
-        for (offset, title) in extra.iter().enumerate() {
-            let entry = plain(title);
-            wire(&entry, rows.len() + offset);
-            menu.addItem(&entry);
-        }
-
+        fill_list_menu(mtm, &menu, heading, rows, empty, extra, &target);
         self.item.setMenu(Some(&menu));
         // Menu rows do not retain their target; keep it for as long as the menu.
         *self.target.borrow_mut() = Some(target);
+    }
+}
+
+/// Add a list's rows to `menu`. They report to `target` with their index as
+/// tag.
+fn fill_list_menu(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    heading: &str,
+    rows: &[ListRow],
+    empty: &str,
+    extra: &[&str],
+    target: &ActionTarget,
+) {
+    let plain = |title: &str| unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            mtm.alloc(),
+            &NSString::from_str(title),
+            None,
+            &NSString::from_str(""),
+        )
+    };
+    let wire = |entry: &NSMenuItem, index: usize| unsafe {
+        entry.setTarget(Some(target));
+        entry.setAction(Some(sel!(daybarAction:)));
+        entry.setTag(index as isize);
+    };
+
+    menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
+        &NSString::from_str(heading),
+        mtm,
+    ));
+    if rows.is_empty() {
+        // No action, so AppKit draws it disabled: a readout, not a row.
+        menu.addItem(&plain(empty));
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let entry = plain(&row.title);
+        entry.setAttributedTitle(Some(&row_title(&row.title, &row.detail)));
+        if !row.subtitle.is_empty() {
+            entry.setSubtitle(Some(&NSString::from_str(&row.subtitle)));
+        }
+        entry.setImage(row.image.as_deref());
+        wire(&entry, index);
+        menu.addItem(&entry);
+    }
+    if !extra.is_empty() {
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+    }
+    for (offset, title) in extra.iter().enumerate() {
+        let entry = plain(title);
+        wire(&entry, rows.len() + offset);
+        menu.addItem(&entry);
     }
 }
 

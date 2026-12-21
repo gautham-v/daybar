@@ -9,14 +9,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration as StdDuration, SystemTime};
+use std::time::{Duration as StdDuration, Instant, SystemTime};
 
 use chrono::{Datelike, Local, NaiveDate};
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
 use gpui::{
-    point, px, App, AppContext, Application, Bounds, Entity, Focusable, Pixels, Size, Subscription,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    point, px, App, AppContext, Application, AsyncApp, Bounds, Entity, Focusable, Pixels, Size,
+    Subscription, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions,
 };
 use objc2::MainThreadMarker;
 
@@ -28,7 +29,7 @@ use daybar::menu_bar_icon;
 use daybar::model;
 use daybar::notes::Library;
 use daybar::prefs;
-use daybar::slack::{self, Badge};
+use daybar::slack::{self, Action, Badge, Listing, Reply, Waiting};
 use daybar::status_item::{
     ActionItem, InfoItem, ListItem, ListRow, ScreenRect, StatusItem, StatusItemEvent,
 };
@@ -52,6 +53,25 @@ const BATTERY_EVERY: StdDuration = StdDuration::from_secs(60);
 /// How often Slack's Dock badge is read. A waiting message should show up
 /// within a few seconds, and the read is one short-lived command.
 const SLACK_EVERY: StdDuration = StdDuration::from_secs(5);
+
+/// The least time between two runs of the command that lists who is waiting
+/// in Slack, when it is the badge changing that asks for one. Each run costs
+/// its owner something, and a busy channel can move the badge every second.
+const SLACK_LIST_EVERY: StdDuration = StdDuration::from_secs(60);
+
+/// What the Slack item's one task is told about.
+enum SlackEvent {
+    /// The badge as just read. Sent after every read, changed or not.
+    Badge(Badge),
+    /// A switch in the "···" menu was flipped.
+    Redraw,
+    /// A row of the item's menu was clicked.
+    Pick(Action),
+    /// The list command finished; `None` when it failed.
+    Listed(Option<Vec<Waiting>>),
+    /// The draft command finished for the message with this id.
+    Drafted(String, Option<String>),
+}
 /// How often the browser history is checked for a change. Only its
 /// modification time is looked at unless it moved.
 const DOCS_EVERY: StdDuration = StdDuration::from_secs(10);
@@ -130,8 +150,8 @@ fn main() {
 
         // Slack. In the menu bar only while direct messages or mentions wait.
         let slack_item = Rc::new(ActionItem::new(mtm, "DaybarSlack", slack::open));
-        // The last badge read, for the same reason as `levels`.
-        let slack_badge: Rc<Cell<Badge>> = Rc::new(Cell::new(Badge::None));
+        // Everything about the item goes through one task, fed by this.
+        let (slack_tx, slack_rx) = mpsc::unbounded::<SlackEvent>();
 
         // Recent Google Docs. The menu is filled by the loop further down.
         let docs_item = Rc::new(ListItem::new(
@@ -154,8 +174,7 @@ fn main() {
             let battery_item = battery_item.clone();
             let levels = levels.clone();
             let item = item.clone();
-            let slack_item = slack_item.clone();
-            let slack_badge = slack_badge.clone();
+            let slack_tx = slack_tx.clone();
             let docs_item = docs_item.clone();
             let me = me.clone();
             move |popover, event, cx| match event {
@@ -169,7 +188,7 @@ fn main() {
                 // The "···" menu's switches for the label and the other items.
                 PopoverEvent::ItemsChanged => {
                     show_next_meeting(mtm, &item, &store, &me);
-                    show_slack(mtm, &slack_item, slack_badge.get());
+                    let _ = slack_tx.unbounded_send(SlackEvent::Redraw);
                     docs_item.set_visible(prefs::show_docs());
                     let show_clocks = prefs::show_clocks();
                     clocks_item.set_visible(show_clocks);
@@ -298,8 +317,7 @@ fn main() {
 
         // Slack's badge: read now, then every few seconds while the switch is on.
         cx.spawn({
-            let slack_item = slack_item.clone();
-            let slack_badge = slack_badge.clone();
+            let slack_tx = slack_tx.clone();
             async move |cx| loop {
                 let badge = if !prefs::show_slack() {
                     Badge::None
@@ -311,12 +329,109 @@ fn main() {
                         .spawn(async { slack::read() })
                         .await
                 };
-                if badge != slack_badge.replace(badge)
-                    && cx.update(|_| show_slack(mtm, &slack_item, badge)).is_err()
-                {
+                if slack_tx.unbounded_send(SlackEvent::Badge(badge)).is_err() {
                     break; // app is shutting down
                 }
                 cx.background_executor().timer(SLACK_EVERY).await;
+            }
+        })
+        .detach();
+
+        // The Slack item itself: what the badge, the menu and the commands
+        // report, turned into what the item shows.
+        cx.spawn({
+            let slack_item = slack_item.clone();
+            let slack_tx = slack_tx.clone();
+            async move |cx| {
+                let mut events = slack_rx;
+                let mut state = slack::State::default();
+                // What is in the menu bar now, to skip redrawing the same.
+                let mut shown: Option<(slack::State, bool, bool)> = None;
+                // The count the list was last asked for, and when.
+                let mut listed_for: Option<u32> = None;
+                let mut list_started: Option<Instant> = None;
+                while let Some(event) = events.next().await {
+                    // Read each time, so the setting takes effect at once.
+                    // Stub runs need no command: they use made-up answers.
+                    let command = if stub {
+                        Some(Vec::new())
+                    } else {
+                        prefs::slack_command()
+                    };
+                    let mut list = false;
+                    match event {
+                        SlackEvent::Badge(badge) => {
+                            state.badge = badge;
+                            match badge.waiting() {
+                                None => {
+                                    state.rows.clear();
+                                    state.listing = Listing::Idle;
+                                    listed_for = None;
+                                }
+                                count => {
+                                    let rested = list_started
+                                        .is_none_or(|at| at.elapsed() >= SLACK_LIST_EVERY);
+                                    list = listed_for != count && rested;
+                                }
+                            }
+                        }
+                        SlackEvent::Redraw => {}
+                        SlackEvent::Pick(Action::Refresh) => list = true,
+                        SlackEvent::Pick(Action::OpenSlack) => slack::open(),
+                        SlackEvent::Pick(Action::Open(url)) => slack::open_message(&url),
+                        SlackEvent::Pick(Action::Draft(id)) => {
+                            start_drafts(cx, &mut state, vec![id], &command, stub, &slack_tx);
+                        }
+                        SlackEvent::Pick(Action::DraftAll) => {
+                            let ids = state.undrafted();
+                            start_drafts(cx, &mut state, ids, &command, stub, &slack_tx);
+                        }
+                        SlackEvent::Listed(Some(fresh)) => {
+                            state.rows = slack::merge(&state.rows, fresh);
+                            state.listing = Listing::Done;
+                        }
+                        SlackEvent::Listed(None) => state.listing = Listing::Failed,
+                        SlackEvent::Drafted(id, draft) => {
+                            state.set_reply(&id, draft.map_or(Reply::Failed, Reply::Ready));
+                        }
+                    }
+
+                    if let (true, Some(count), Some(command)) =
+                        (list, state.badge.waiting(), command.clone())
+                    {
+                        if state.listing != Listing::Running {
+                            state.listing = Listing::Running;
+                            listed_for = Some(count);
+                            list_started = Some(Instant::now());
+                            let tx = slack_tx.clone();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let found = if stub {
+                                        Some(slack::stub_list())
+                                    } else {
+                                        slack::list(&command, count)
+                                    };
+                                    let _ = tx.unbounded_send(SlackEvent::Listed(found));
+                                })
+                                .detach();
+                        }
+                    }
+
+                    let visible = prefs::show_slack() && state.badge.waiting().is_some();
+                    let now_shown = Some((state.clone(), command.is_some(), visible));
+                    if now_shown != shown {
+                        shown = now_shown;
+                        let menu = command.is_some();
+                        if cx
+                            .update(|_| {
+                                show_slack(mtm, &slack_item, &state, visible, menu, &slack_tx)
+                            })
+                            .is_err()
+                        {
+                            break; // app is shutting down
+                        }
+                    }
+                }
             }
         })
         .detach();
@@ -425,13 +540,96 @@ fn show_next_meeting(mtm: MainThreadMarker, item: &StatusItem, store: &CalendarS
 }
 
 /// Put the Slack item in the menu bar while direct messages or mentions are
-/// waiting and the switch is on, and take it out otherwise.
-fn show_slack(mtm: MainThreadMarker, item: &ActionItem, badge: Badge) {
-    if prefs::show_slack() && badge.waiting().is_some() {
-        item.show(mtm, &menu_bar_icon::slack_image(), &badge.summary());
-    } else {
+/// waiting and the switch is on, and take it out otherwise. With `menu`, a
+/// click opens the list of who is waiting; without, it opens Slack.
+fn show_slack(
+    mtm: MainThreadMarker,
+    item: &ActionItem,
+    state: &slack::State,
+    visible: bool,
+    menu: bool,
+    tx: &UnboundedSender<SlackEvent>,
+) {
+    if !visible {
         item.hide();
+        return;
     }
+    item.show(
+        mtm,
+        &menu_bar_icon::slack_image(state.mark()),
+        &state.summary(),
+    );
+    if !menu {
+        item.clear_menu();
+        return;
+    }
+    let model = state.menu();
+    let rows: Vec<ListRow> = model
+        .rows
+        .iter()
+        .map(|row| ListRow {
+            title: row.title.clone(),
+            detail: row.detail.clone(),
+            subtitle: row.subtitle.clone(),
+            image: None,
+        })
+        .collect();
+    let extra: Vec<&str> = model
+        .extra
+        .iter()
+        .map(|(label, _)| label.as_str())
+        .collect();
+    // Rows first, then the extras: the order the menu numbers them in.
+    let actions: Vec<Action> = model
+        .rows
+        .iter()
+        .map(|row| row.action.clone())
+        .chain(model.extra.iter().map(|(_, action)| action.clone()))
+        .collect();
+    let tx = tx.clone();
+    item.set_menu(
+        mtm,
+        &model.heading,
+        &rows,
+        &model.empty,
+        &extra,
+        move |index| {
+            if let Some(action) = actions.get(index) {
+                let _ = tx.unbounded_send(SlackEvent::Pick(action.clone()));
+            }
+        },
+    );
+}
+
+/// Mark the messages with these ids as being drafted and run the draft
+/// command for each, one after the other, reporting back as each finishes.
+fn start_drafts(
+    cx: &AsyncApp,
+    state: &mut slack::State,
+    ids: Vec<String>,
+    command: &Option<Vec<String>>,
+    stub: bool,
+    tx: &UnboundedSender<SlackEvent>,
+) {
+    let Some(command) = command.clone() else {
+        return;
+    };
+    for id in &ids {
+        state.set_reply(id, Reply::Drafting);
+    }
+    let tx = tx.clone();
+    cx.background_executor()
+        .spawn(async move {
+            for id in ids {
+                let draft = if stub {
+                    slack::stub_draft()
+                } else {
+                    slack::draft(&command, &id)
+                };
+                let _ = tx.unbounded_send(SlackEvent::Drafted(id, draft));
+            }
+        })
+        .detach();
 }
 
 /// Fill the recent-documents menu. A click opens the document in the default
@@ -447,6 +645,7 @@ fn show_docs(mtm: MainThreadMarker, item: &ListItem, found: &[Doc], today: Naive
         .map(|doc| ListRow {
             title: doc.title.clone(),
             detail: docs::day_label(doc.visited.date(), today),
+            subtitle: String::new(),
             image: Some(menu_bar_icon::doc_row_image(doc.kind)),
         })
         .collect();

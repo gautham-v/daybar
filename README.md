@@ -58,10 +58,25 @@ left today. Your own name is dropped from titles like `You / Maya`.
 mentions unread; other channel activity shows nothing. Click it to open Slack. It reads the
 badge on Slack's Dock icon, so it needs no sign-in and Slack has to be running.
 
+The badge is only a count. To see who is waiting and have replies drafted, name a command of
+your own: `defaults write com.gauthamv.daybar SlackCommand "~/bin/my-helper slack"`. A click
+then opens a menu with one row per message and a **Draft** on each, plus **Draft all**. Daybar
+never talks to Slack itself; it runs your command and shows what it prints:
+
+- `<command> list <count>` prints `{"messages":[{"id","who","where","text","url","draft"}]}`.
+  `id` and `who` are required; `draft` is a reply already written. `<count>` is the badge.
+- `<command> draft <id>` writes a reply to that message and prints `{"draft":"…"}`.
+
+The list is asked for when the badge changes, at most once a minute. While a draft is being
+written the dot becomes a ring, and a pencil once drafts are ready. A row with a draft opens
+its `url`; use a `slack://channel?team=…&id=…&message=…` link there, because the Slack app does
+not go to a conversation from an `https` link.
+
 **Recent Google Docs** adds a menu of the last eight documents, sheets, slides and forms you
-opened, newest first; a click opens one in the default browser. The list is read from Firefox's
-history on this machine (the profile used most recently), so documents opened in other browsers
-are not in it. A browser opens a link from another app in a new tab even when the document is
+opened, newest first; a click opens one in the default browser. The list is read from Firefox
+on this machine (the profile used most recently): its history, and its open tabs, so going
+back to a document in a tab that is already open counts too. Documents opened in other
+browsers are not in it. A browser opens a link from another app in a new tab even when the document is
 already open. To avoid that, set
 `defaults write com.gauthamv.daybar DocsTabMarker <word>`: links are then opened as
 `<url>#<word>`, which a browser-side hook can recognise and switch to the open tab.
