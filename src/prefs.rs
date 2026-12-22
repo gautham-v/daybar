@@ -14,8 +14,6 @@ const SHOW_CLOCKS: &str = "ShowClocks";
 const SHOW_LOW_BATTERY: &str = "ShowLowBattery";
 const SHOW_NEXT_MEETING: &str = "ShowNextMeeting";
 const SHOW_SLACK: &str = "ShowSlackUnread";
-const SHOW_DOCS: &str = "ShowRecentDocs";
-const DOCS_TAB_MARKER: &str = "DocsTabMarker";
 const SLACK_COMMAND: &str = "SlackCommand";
 const NOTES_FOLDER: &str = "NotesFolder";
 const CLOCKS_HOME: &str = "ClocksHome";
@@ -75,16 +73,6 @@ pub fn set_show_slack(on: bool) {
     set_flag(SHOW_SLACK, on);
 }
 
-/// Whether the recent Google Docs item is in the menu bar. Off until asked
-/// for, because it reads the browser's history.
-pub fn show_docs() -> bool {
-    opt_in(SHOW_DOCS)
-}
-
-pub fn set_show_docs(on: bool) {
-    set_flag(SHOW_DOCS, on);
-}
-
 /// The command that says who is waiting in Slack and drafts replies (see
 /// the `slack` module for what it is run with and must print): a program and
 /// its fixed arguments, split on spaces, with a leading `~/` meaning the
@@ -109,17 +97,6 @@ pub fn split_command(raw: &str, home: Option<&str>) -> Option<Vec<String>> {
         })
         .collect();
     (!words.is_empty()).then_some(words)
-}
-
-/// A fragment to put on a document's address when opening it, for a browser
-/// set up to switch to the tab already showing that document (see
-/// `docs::Doc::open_url`). There is no switch for it in the menu:
-/// `defaults write com.gauthamv.daybar DocsTabMarker <fragment>`.
-pub fn docs_tab_marker() -> Option<String> {
-    NSUserDefaults::standardUserDefaults()
-        .stringForKey(&NSString::from_str(DOCS_TAB_MARKER))
-        .map(|s| s.to_string())
-        .filter(|s| !s.trim().is_empty())
 }
 
 /// The name of whoever is logged in, as macOS has it ("Ada Lovelace"). Not a

@@ -10,7 +10,6 @@
 pub mod battery;
 pub mod calendar;
 pub mod clocks;
-pub mod docs;
 pub mod launch_at_login;
 pub mod menu_bar_icon;
 pub mod model;

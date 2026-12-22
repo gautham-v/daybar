@@ -335,7 +335,9 @@ impl ActionItem {
     }
 
     /// Give the item a menu, which a click then opens instead of running the
-    /// item's own action. Laid out as [`ListItem::set_rows`] describes.
+    /// item's own action: a heading, `rows`, then `extra` under a separator.
+    /// `empty` is shown in place of the rows when there are none. `on_pick`
+    /// gets the index of the row clicked, `extra` counting on from `rows`.
     pub fn set_menu(
         &self,
         mtm: MainThreadMarker,
@@ -368,69 +370,19 @@ impl ActionItem {
     }
 }
 
-/// One clickable row of a [`ListItem`]'s menu.
+/// One clickable row of an [`ActionItem`]'s menu.
 pub struct ListRow {
     pub title: String,
     /// Shown at the right edge in the secondary colour; may be empty.
     pub detail: String,
     /// A second, smaller line under the title; may be empty.
     pub subtitle: String,
-    pub image: Option<Retained<NSImage>>,
 }
 
 /// The widest a row's title is drawn before it is cut, and where the detail
 /// column's right edge sits, in points.
 const LIST_TITLE_MAX: f64 = 262.0;
 const LIST_DETAIL_EDGE: f64 = 318.0;
-
-/// A menu bar item whose menu is a list of things to open. Used for the
-/// recent Google Docs.
-pub struct ListItem {
-    item: Retained<NSStatusItem>,
-    // The current menu's target; replaced with the menu.
-    target: std::cell::RefCell<Option<Retained<ActionTarget>>>,
-}
-
-impl ListItem {
-    pub fn new(mtm: MainThreadMarker, image: &NSImage, autosave_name: &str) -> Self {
-        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
-        item.setAutosaveName(Some(&NSString::from_str(autosave_name)));
-        if let Some(button) = item.button(mtm) {
-            button.setTitle(&NSString::from_str(""));
-            button.setImage(Some(image));
-            button.setImagePosition(NSCellImagePosition::ImageOnly);
-        }
-        Self {
-            item,
-            target: std::cell::RefCell::new(None),
-        }
-    }
-
-    /// Put the item in the menu bar, or take it out.
-    pub fn set_visible(&self, visible: bool) {
-        self.item.setVisible(visible);
-    }
-
-    /// Replace the menu: a heading, `rows`, then `extra` under a separator.
-    /// `empty` is shown in place of the rows when there are none. `on_pick`
-    /// gets the index of the row clicked, `extra` counting on from `rows`.
-    pub fn set_rows(
-        &self,
-        mtm: MainThreadMarker,
-        heading: &str,
-        rows: &[ListRow],
-        empty: &str,
-        extra: &[&str],
-        on_pick: impl Fn(usize) + 'static,
-    ) {
-        let target = ActionTarget::new(move |tag| on_pick(tag.max(0) as usize));
-        let menu = NSMenu::new(mtm);
-        fill_list_menu(mtm, &menu, heading, rows, empty, extra, &target);
-        self.item.setMenu(Some(&menu));
-        // Menu rows do not retain their target; keep it for as long as the menu.
-        *self.target.borrow_mut() = Some(target);
-    }
-}
 
 /// Add a list's rows to `menu`. They report to `target` with their index as
 /// tag.
@@ -471,7 +423,6 @@ fn fill_list_menu(
         if !row.subtitle.is_empty() {
             entry.setSubtitle(Some(&NSString::from_str(&row.subtitle)));
         }
-        entry.setImage(row.image.as_deref());
         wire(&entry, index);
         menu.addItem(&entry);
     }

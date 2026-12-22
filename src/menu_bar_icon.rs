@@ -20,7 +20,6 @@ use objc2_foundation::{
 };
 
 use crate::battery::Kind;
-use crate::docs;
 use crate::slack::Mark;
 
 /// Glyph box, in points. Matched to the optical size of the system glyphs
@@ -410,139 +409,9 @@ pub fn slack_image(mark: Mark) -> Retained<NSImage> {
     )
 }
 
-// ── Recent Google Docs: a page ───────────────────────────────────────────────
-
-/// The page is drawn in a 13 by 16 box and scaled down to this height, which
-/// is about what the calendar box and the globe measure in the menu bar. At
-/// the full 16 a filled shape looked bigger than its outlined neighbours.
-pub const PAGE_HEIGHT: f64 = 13.5;
-const PAGE_DRAWN: (f64, f64) = (13.0, 16.0);
-const PAGE_SCALE: f64 = PAGE_HEIGHT / PAGE_DRAWN.1;
-pub const PAGE_WIDTH: f64 = PAGE_DRAWN.0 * PAGE_SCALE;
-
-/// A template [`NSImage`] of a page: filled, with round corners, the top
-/// right corner folded over, and two lines of text cut out of it, the second
-/// shorter. The shape of the Google Docs icon, without its colour.
-pub fn docs_image() -> Retained<NSImage> {
-    let handler = RcBlock::new(move |_dirty: NSRect| -> Bool {
-        let Some(ctx) = NSGraphicsContext::currentContext() else {
-            return Bool::NO;
-        };
-        let cg = ctx.CGContext();
-        let cg = Some(&*cg);
-        CGContext::set_should_antialias(cg, true);
-        CGContext::set_gray_fill_color(cg, 0.0, 1.0);
-
-        CGContext::scale_ctm(cg, PAGE_SCALE, PAGE_SCALE);
-        let (w, h) = PAGE_DRAWN;
-        let corner = 2.4;
-        let fold = 4.4;
-        // Half the gap between the page and its folded corner.
-        let seam = 0.45;
-
-        // The page, with a square notch where the corner folds over. The
-        // lines are subpaths of the same shape and the fill is even-odd, so
-        // they come out as holes. (Clearing them afterwards would also clear
-        // whatever the image is drawn onto.)
-        CGContext::begin_path(cg);
-        CGContext::move_to_point(cg, corner, 0.0);
-        CGContext::add_arc_to_point(cg, 0.0, 0.0, 0.0, h, corner);
-        CGContext::add_arc_to_point(cg, 0.0, h, w, h, corner);
-        CGContext::add_line_to_point(cg, w - fold - seam, h);
-        CGContext::add_line_to_point(cg, w - fold - seam, h - fold - seam);
-        CGContext::add_line_to_point(cg, w, h - fold - seam);
-        CGContext::add_arc_to_point(cg, w, 0.0, 0.0, 0.0, corner);
-        CGContext::close_path(cg);
-        let half = 0.75;
-        for (y, right) in [(7.6, w - 2.65), (4.5, w - 5.05)] {
-            let (left, bottom, top) = (2.65, y - half, y + half);
-            CGContext::move_to_point(cg, left + half, bottom);
-            CGContext::add_arc_to_point(cg, right, bottom, right, top, half);
-            CGContext::add_arc_to_point(cg, right, top, left, top, half);
-            CGContext::add_arc_to_point(cg, left, top, left, bottom, half);
-            CGContext::add_arc_to_point(cg, left, bottom, right, bottom, half);
-            CGContext::close_path(cg);
-        }
-        CGContext::eo_fill_path(cg);
-
-        // The folded corner: a triangle inside the notch.
-        CGContext::begin_path(cg);
-        CGContext::move_to_point(cg, w - fold + seam, h - fold + seam);
-        CGContext::add_line_to_point(cg, w - fold + seam, h - seam);
-        CGContext::add_line_to_point(cg, w - seam, h - fold + seam);
-        CGContext::close_path(cg);
-        CGContext::fill_path(cg);
-        Bool::YES
-    });
-    let image = NSImage::imageWithSize_flipped_drawingHandler(
-        NSSize::new(PAGE_WIDTH, PAGE_HEIGHT),
-        false,
-        &handler,
-    );
-    image.setTemplate(true);
-    image
-}
-
-/// The colour Google gives each editor, as sRGB bytes: blue for a document,
-/// green for a sheet, yellow for slides, purple for a form.
-pub fn doc_kind_color(kind: docs::Kind) -> (u8, u8, u8) {
-    match kind {
-        docs::Kind::Document => (0x42, 0x85, 0xf4),
-        docs::Kind::Sheet => (0x0f, 0x9d, 0x58),
-        docs::Kind::Slides => (0xf4, 0xb4, 0x00),
-        docs::Kind::Form => (0x67, 0x3a, 0xb7),
-    }
-}
-
-/// The small page beside a row in the recent-documents menu, filled in the
-/// editor's colour so a sheet can be told from a document at a glance.
-pub fn doc_row_image(kind: docs::Kind) -> Retained<NSImage> {
-    let (r, g, b) = doc_kind_color(kind);
-    let (w, h) = (11.0, 14.0);
-    let handler = RcBlock::new(move |_dirty: NSRect| -> Bool {
-        let Some(ctx) = NSGraphicsContext::currentContext() else {
-            return Bool::NO;
-        };
-        let cg = ctx.CGContext();
-        let cg = Some(&*cg);
-        CGContext::set_should_antialias(cg, true);
-        let channel = |v: u8| f64::from(v) / 255.0;
-        NSColor::colorWithSRGBRed_green_blue_alpha(channel(r), channel(g), channel(b), 1.0).set();
-        rounded_rect(cg, 0.0, 0.0, w, h, 2.2);
-        CGContext::fill_path(cg);
-        // Three white lines of text.
-        CGContext::set_gray_stroke_color(cg, 1.0, 1.0);
-        CGContext::set_line_width(cg, 1.0);
-        CGContext::set_line_cap(cg, CGLineCap::Round);
-        for (y, end) in [(9.6, w - 2.8), (6.9, w - 2.8), (4.2, w - 5.0)] {
-            CGContext::begin_path(cg);
-            CGContext::move_to_point(cg, 2.8, y);
-            CGContext::add_line_to_point(cg, end, y);
-            CGContext::stroke_path(cg);
-        }
-        Bool::YES
-    });
-    NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(w, h), false, &handler)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_editor_has_its_own_row_colour() {
-        let kinds = [
-            docs::Kind::Document,
-            docs::Kind::Sheet,
-            docs::Kind::Slides,
-            docs::Kind::Form,
-        ];
-        for (i, a) in kinds.iter().enumerate() {
-            for b in &kinds[i + 1..] {
-                assert_ne!(doc_kind_color(*a), doc_kind_color(*b));
-            }
-        }
-    }
 
     #[test]
     fn low_battery_labels_are_whole_percentages() {

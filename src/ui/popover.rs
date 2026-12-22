@@ -655,13 +655,6 @@ impl Popover {
                 cx,
                 prefs::set_show_slack,
             ))
-            .child(self.switch_item(
-                "menu-docs",
-                "Recent Google Docs",
-                prefs::show_docs(),
-                cx,
-                prefs::set_show_docs,
-            ))
             .child(div().h(px(1.)).my(px(4.)).bg(theme.separator))
             .child(item("menu-quit", "Quit Daybar", true, cx, |this, cx| {
                 this.menu_open = false;

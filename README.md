@@ -46,9 +46,9 @@ The battery item is only in the menu bar while the Mac or an accessory is under 
 charging, and shows which one. It can only show devices that report a level to macOS, the same
 ones the Batteries widget lists.
 
-## Next meeting, Slack and recent docs
+## Next meeting and Slack
 
-Three more switches in the `···` menu.
+Two more switches in the `···` menu.
 
 **Next meeting in menu bar** (on by default) writes the next timed event of today beside the
 date: `Maya 10:30`, then `Maya in 8m` for its last 15 minutes, and no text once nothing is
@@ -71,15 +71,6 @@ The list is asked for when the badge changes, at most once a minute. While a dra
 written the dot becomes a ring, and a pencil once drafts are ready. A row with a draft opens
 its `url`; use a `slack://channel?team=…&id=…&message=…` link there, because the Slack app does
 not go to a conversation from an `https` link.
-
-**Recent Google Docs** adds a menu of the last eight documents, sheets, slides and forms you
-opened, newest first; a click opens one in the default browser. The list is read from Firefox
-on this machine (the profile used most recently): its history, and its open tabs, so going
-back to a document in a tab that is already open counts too. Documents opened in other
-browsers are not in it. A browser opens a link from another app in a new tab even when the document is
-already open. To avoid that, set
-`defaults write com.gauthamv.daybar DocsTabMarker <word>`: links are then opened as
-`<url>#<word>`, which a browser-side hook can recognise and switch to the open tab.
 
 ## Prep and meeting notes
 
